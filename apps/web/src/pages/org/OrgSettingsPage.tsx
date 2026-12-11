@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
-import { Bot, Building2, Check, Copy, Link2, LogOut, Mail, Plug, Plus, Trash2, UserPlus, Users, X } from "lucide-react";
+import { Bot, Building2, Check, Copy, Link2, LogOut, Mail, Plug, Plus, ShieldCheck, Trash2, UserPlus, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { ORG_ROLES, ORG_ROLE_HINTS, ORG_ROLE_LABELS, type Member, type OrgRole, type Team } from "@mixedlane/shared";
 import { PrincipalProjectAccess, TeamProjectGrants, type AccessPrincipal, type TeamProjectGrant } from "./PrincipalProjectAccess";
@@ -32,6 +32,7 @@ const TABS: { id: OrgSettingsTab; label: string; icon: typeof Users }[] = [
   { id: "agents", label: "AI agents", icon: Bot },
   { id: "mixdi", label: "Mixdi", icon: Bot },
   { id: "integrations", label: "Integrations", icon: Plug },
+  { id: "security", label: "Security", icon: ShieldCheck },
 ];
 
 const onError = (e: Error) => toast.error(e.message);
@@ -68,9 +69,31 @@ export function OrgSettingsPage() {
         {tab === "agents" && <AgentsTab />}
         {tab === "mixdi" && <MixdiSettingsTab />}
         {tab === "integrations" && <IntegrationsPage embedded />}
+        {tab === "security" && <SecurityTab />}
       </main>
     </div>
   );
+}
+
+function SecurityTab() {
+  const { org } = useOrg();
+  const { user, reload } = useAuth();
+  const policy = useMutation({ mutationFn: api.orgs.security, onSuccess: () => reload(), onError });
+  const owner = org?.role === "owner";
+  const required = !!org?.requireTwoFactor;
+  return <div className="divide-y">
+    <SettingsRow title="Organization 2FA" description="Require members to use an authenticator app or a recovery code to access this organization.">
+      <section className="space-y-3 rounded-xl border bg-card p-5">
+        <p className="text-sm font-medium">{required ? "Required for all members" : "Optional for members"}</p>
+        {owner && (user?.twoFactorEnabled || required)
+          ? <Button variant="outline" disabled={policy.isPending} onClick={() => policy.mutate(!required)}>{required ? "Make 2FA optional" : "Require 2FA"}</Button>
+          : owner && <Button asChild variant="outline"><Link to="/account/security" state={{ from: paths.orgSettings("security") }}>Set up your authenticator first</Link></Button>}
+      </section>
+    </SettingsRow>
+    <SettingsRow title="Agent access" description="Manage agent project grants, content scope, and credentials.">
+      <Button asChild variant="outline"><Link to={paths.orgSettings("agents")}>AI agents settings</Link></Button>
+    </SettingsRow>
+  </div>;
 }
 
 /* ---------- General ---------- */

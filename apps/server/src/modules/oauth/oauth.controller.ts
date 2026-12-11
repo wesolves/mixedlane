@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Ctx, NoOrg, Public, type RequestContext } from "../../core/context";
 import { ZBody } from "../../core/zod-body";
 import { OAuthError, OAuthService } from "./oauth.service";
+import { requireFreshVerification } from "../auth/two-factor.service";
 
 const approveSchema = z.object({
   clientId: z.string().uuid(),
@@ -72,6 +73,7 @@ export class OAuthController {
   @Post("authorize")
   @HttpCode(200)
   approve(@Ctx() ctx: RequestContext, @ZBody(approveSchema) body: z.output<typeof approveSchema>) {
+    requireFreshVerification(ctx.auth);
     return this.oauth.approve(ctx, body);
   }
 }

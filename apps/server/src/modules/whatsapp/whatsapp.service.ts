@@ -14,6 +14,7 @@ import { AccessService, requireOrg } from "../access/access.service";
 import { ItemsService } from "../work/items.service";
 import { decrypt, encrypt, randomSecret, verifySignature } from "../github/crypto";
 import { OpenWaClient } from "./client";
+import { EvolutionService } from "./evolution.service";
 import { triage, validateProposal, type ProviderConfig } from "./triage";
 import { TriageFailure } from "./ai-diagnostics";
 import { whatsappBootstrap } from "./bootstrap";
@@ -22,12 +23,14 @@ import { listProviderModels } from "../ai/models";
 import { resolveProviderConfig } from "../ai/provider-config";
 
 type Draft = typeof drafts.$inferSelect;
+type WhatsappMessenger = Pick<OpenWaClient, "text" | "interactive" | "whileTyping">;
 const scope = (orgId: string, id: string) => and(eq(drafts.orgId, orgId), eq(drafts.id, id));
 
 @Injectable()
 export class WhatsappService {
   constructor(@Inject(DB) private readonly db: Db, private readonly access: AccessService,
-    private readonly items: ItemsService, private readonly jobs: JobsService, private readonly bus: EventBus) {
+    private readonly items: ItemsService, private readonly jobs: JobsService, private readonly bus: EventBus,
+    private readonly evolution: EvolutionService) {
     jobs.register("whatsapp.incoming", async (p) => this.processEvent(String(p.id)));
     jobs.register("whatsapp.triage", async (p) => this.generate(String(p.orgId), String(p.id)));
     jobs.register("whatsapp.notify", async (p) => this.notify(String(p.orgId), String(p.id)));
@@ -40,15 +43,21 @@ export class WhatsappService {
   }
   async client(orgId: string) {
     const row = await this.connection(orgId);
+    if (!row.baseUrl) throw new AppError(400, "Configure OpenWA first");
     return new OpenWaClient(row.baseUrl, decrypt(row.apiKeyEnc));
+  }
+  private async messenger(orgId: string, sessionId: string): Promise<WhatsappMessenger> {
+    const [account] = await this.db.select().from(sessions).where(and(eq(sessions.orgId, orgId), eq(sessions.id, sessionId)));
+    if (!account) throw new AppError(404, "WhatsApp account not found");
+    return account.gateway === "evolution" ? this.evolution.messenger(account) : this.client(orgId);
   }
   async settings(orgId: string): Promise<WhatsappSettingsInfo> {
     const [row] = await this.db.select().from(connections).where(eq(connections.orgId, orgId));
     const bootstrap = row ? null : whatsappBootstrap();
     const providers: ProviderConfig | null = row ? JSON.parse(decrypt(row.providersEnc)) : bootstrap?.providers ?? null;
-    return { providerOrder: normalizeProviderOrder(row?.providerOrder), configured: !!row, baseUrl: row?.baseUrl ?? bootstrap?.baseUrl ?? "http://192.168.0.6:2785", callbackUrl: row?.callbackUrl ?? config().PUBLIC_URL ?? config().APP_URL,
+    return { providerOrder: normalizeProviderOrder(row?.providerOrder), configured: !!row, openWaConfigured: !!row?.baseUrl, baseUrl: row?.baseUrl ?? bootstrap?.baseUrl ?? "http://192.168.0.6:2785", callbackUrl: row?.callbackUrl ?? config().PUBLIC_URL ?? config().APP_URL,
       defaultProjectId: row?.defaultProjectId ?? null, askProjectEveryTime: row?.askProjectEveryTime ?? true,
-      hasApiKey: !!row || !!bootstrap?.apiKey, providers: Object.fromEntries(AI_PROVIDERS.map((p) => [p, { model: providers?.[p]?.model ?? "", configured: !!providers?.[p]?.apiKey, ...(p === "custom" ? { url: providers?.[p]?.url ?? "" } : {}) }])) as WhatsappSettingsInfo["providers"] };
+      hasApiKey: !!row?.baseUrl || !!bootstrap?.apiKey, providers: Object.fromEntries(AI_PROVIDERS.map((p) => [p, { model: providers?.[p]?.model ?? "", configured: !!providers?.[p]?.apiKey, ...(p === "custom" ? { url: providers?.[p]?.url ?? "" } : {}) }])) as WhatsappSettingsInfo["providers"] };
   }
   async models(ctx: RequestContext, input: AiModelListInput) {
     requireOrg(ctx, "integration.manage");
@@ -65,16 +74,17 @@ export class WhatsappService {
     const bootstrap = old ? null : whatsappBootstrap();
     const defaults = bootstrap?.baseUrl === input.baseUrl.replace(/\/$/, "") ? bootstrap : null;
     const previous: ProviderConfig | null = old ? JSON.parse(decrypt(old.providersEnc)) : defaults?.providers ?? null;
-    const apiKey = input.apiKey || (old ? decrypt(old.apiKeyEnc) : defaults?.apiKey ?? "");
-    if (!apiKey) throw new AppError(400, "An OpenWA API key is required");
+    const apiKey = input.baseUrl ? input.apiKey || (old ? decrypt(old.apiKeyEnc) : defaults?.apiKey ?? "") : "";
+    if (input.baseUrl && !apiKey) throw new AppError(400, "An OpenWA API key is required");
+    if (input.apiKey && !input.baseUrl) throw new AppError(400, "An OpenWA URL is required when saving its API key");
     const callback = new URL(input.callbackUrl);
     if (!["http:", "https:"].includes(callback.protocol) || callback.username || callback.password || callback.search || callback.hash) throw new AppError(400, "Use an HTTP(S) callback base URL without credentials, query, or fragment");
     if (old && (old.baseUrl !== input.baseUrl.replace(/\/$/, "") || old.callbackUrl !== input.callbackUrl.replace(/\/$/, ""))) {
-      const linked = await this.db.select().from(sessions).where(eq(sessions.orgId, ctx.orgId));
+      const linked = await this.db.select().from(sessions).where(and(eq(sessions.orgId, ctx.orgId), eq(sessions.gateway, "openwa")));
       if (linked.length) throw new AppError(409, "Remove connected accounts before changing gateway or callback URL");
     }
     // Provider and project preferences remain editable during a gateway outage.
-    if (!old || old.baseUrl !== input.baseUrl.replace(/\/$/, "") || apiKey !== decrypt(old.apiKeyEnc)) {
+    if (input.baseUrl && (!old || old.baseUrl !== input.baseUrl.replace(/\/$/, "") || apiKey !== decrypt(old.apiKeyEnc))) {
       await new OpenWaClient(input.baseUrl, apiKey).call("/sessions");
     }
     const providers = resolveProviderConfig(input.providers, previous ?? {});
@@ -86,13 +96,13 @@ export class WhatsappService {
   }
   async session(ctx: RequestContext, id: string) {
     requireOrg(ctx, "integration.manage");
-    const [row] = await this.db.select().from(sessions).where(and(eq(sessions.orgId, ctx.orgId), eq(sessions.id, id)));
+    const [row] = await this.db.select().from(sessions).where(and(eq(sessions.orgId, ctx.orgId), eq(sessions.id, id), eq(sessions.gateway, "openwa")));
     if (!row) throw new AppError(404, "WhatsApp account not found");
     return row;
   }
   async listSessions(ctx: RequestContext) {
     requireOrg(ctx, "integration.manage");
-    const local = await this.db.select().from(sessions).where(eq(sessions.orgId, ctx.orgId));
+    const local = await this.db.select().from(sessions).where(and(eq(sessions.orgId, ctx.orgId), eq(sessions.gateway, "openwa")));
     if (!local.length) return [];
     const client = await this.client(ctx.orgId);
     return Promise.all(local.map(async (s) => {
@@ -238,7 +248,7 @@ export class WhatsappService {
   async receive(orgId: string, sessionId: string, raw: string, signature?: string) {
     const [conn] = await this.db.select().from(connections).where(eq(connections.orgId, orgId));
     if (!conn || !verifySignature(conn.webhookSecret, raw, signature)) throw new AppError(401, "Invalid WhatsApp webhook signature");
-    const [session] = await this.db.select().from(sessions).where(and(eq(sessions.orgId, orgId), eq(sessions.id, sessionId)));
+    const [session] = await this.db.select().from(sessions).where(and(eq(sessions.orgId, orgId), eq(sessions.id, sessionId), eq(sessions.gateway, "openwa")));
     if (!session) throw new AppError(404, "WhatsApp account not found");
     let body: any;
     try { body = JSON.parse(raw); } catch { throw new AppError(400, "Invalid JSON"); }
@@ -251,8 +261,17 @@ export class WhatsappService {
     if (typeof chatId !== "string" || !/^\d{6,20}@(c\.us|s\.whatsapp\.net)$/.test(chatId) || data.isGroup === true || data.fromMe === true || data.direction === "outgoing") return { ok: true };
     const messageId = data.id ?? data.messageId ?? data.waMessageId;
     if (typeof messageId !== "string" || messageId.length > 500) throw new AppError(400, "Missing message ID");
-    const eventKey = createHash("sha256").update(messageId).digest("hex");
-    await this.db.insert(events).values({ orgId, sessionId, eventKey, payload: { ...data, chatId, messageId, updateReply: null } }).onConflictDoNothing();
+    return this.queueIncoming(orgId, sessionId, { ...data, chatId, messageId });
+  }
+
+  async receiveEvolution(orgId: string, sessionId: string, body: unknown, secret?: string) {
+    const message = await this.evolution.verify(orgId, sessionId, secret, body);
+    return message ? this.queueIncoming(orgId, sessionId, message) : { ok: true };
+  }
+
+  private async queueIncoming(orgId: string, sessionId: string, message: { messageId: string } & Record<string, unknown>) {
+    const eventKey = createHash("sha256").update(message.messageId).digest("hex");
+    await this.db.insert(events).values({ orgId, sessionId, eventKey, payload: { ...message, updateReply: null } }).onConflictDoNothing();
     const [event] = await this.db.select().from(events).where(and(eq(events.sessionId, sessionId), eq(events.eventKey, eventKey)));
     if (!event.processed) await this.jobs.enqueue("whatsapp.incoming", { id: event.id }, { uniqueKey: `wa-in:${event.id}` });
     return { ok: true };
@@ -262,7 +281,7 @@ export class WhatsappService {
     const [event] = await this.db.select().from(events).where(eq(events.id, id));
     if (!event || event.processed) return;
     if (await this.sender(event.orgId, String((event.payload as any).chatId))) {
-      const client = await this.client(event.orgId);
+      const client = await this.messenger(event.orgId, event.sessionId);
       await client.whileTyping(event.sessionId, String((event.payload as any).chatId), () => this.handleMessage(event));
     }
     await this.db.update(events).set({ processed: true }).where(eq(events.id, id));
@@ -284,7 +303,7 @@ export class WhatsappService {
     if (!ctx) return; // Unknown numbers never get project information or trigger AI.
     let text = String(m.button?.id ?? m.metadata?.button?.id ?? m.selectedButtonId ?? m.selectedRowId ?? m.metadata?.selectedButtonId ?? m.metadata?.selectedRowId ?? m.body ?? "").trim().slice(0, 12000);
     if (!text) return;
-    const client = await this.client(event.orgId);
+    const client = await this.messenger(event.orgId, event.sessionId);
     if (/^\/update(?:\s|$)/i.test(text)) {
       await this.updateTicket(event, ctx, text, client);
       return;
@@ -393,7 +412,7 @@ export class WhatsappService {
     await client.interactive(event.sessionId, "send-list", { chatId: m.chatId, title: "Choose a project", description: "Where should this report go?", buttonText: "Projects", sections: [{ title: "Your projects", rows }] }, fallback, `wa-project:${draft.id}`, m.messageId);
   }
 
-  private async updateTicket(event: typeof events.$inferSelect, ctx: RequestContext, text: string, client: OpenWaClient) {
+  private async updateTicket(event: typeof events.$inferSelect, ctx: RequestContext, text: string, client: WhatsappMessenger) {
     const m = event.payload as any;
     const reply = (body: string) => client.text(event.sessionId, m.chatId, body, `wa-update:${event.id}`, m.messageId);
     const command = /^\/update\s+([a-z][a-z0-9]{1,4}-\d+)\s+([\s\S]+)$/i.exec(text);
@@ -436,7 +455,7 @@ export class WhatsappService {
   async generate(orgId: string, id: string) {
     const d = await this.draft(orgId, id);
     if (d.status !== "generating" || !d.projectId) return;
-    const client = await this.client(orgId);
+    const client = await this.messenger(orgId, d.sessionId);
     return client.whileTyping(d.sessionId, d.chatId, () => this.generateDraft(orgId, id));
   }
   private async generateDraft(orgId: string, id: string) {
@@ -459,7 +478,7 @@ export class WhatsappService {
     const d = await this.draft(orgId, id);
     const ctx = await this.sender(orgId, d.chatId);
     if (!ctx || ctx.userId !== d.userId || !d.projectId || !await this.access.canRead(ctx, d.projectId)) return;
-    const client = await this.client(orgId);
+    const client = await this.messenger(orgId, d.sessionId);
     if (d.status === "created" && d.itemId) {
       const item = await this.items.get(orgId, d.itemId);
       const [project] = await this.db.select().from(projects).where(eq(projects.id, item.projectId));

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import {
   TYPE_LABELS,
   allowedParentTypes,
+  boardTypes,
   canBeRoot,
   childTypes,
   sortTypes,
@@ -30,6 +31,7 @@ export interface CreateItemOptions {
   parentId?: string | null;
   type?: ItemType;
   status?: string;
+  sprintId?: string;
 }
 
 const CreateItemContext = createContext<(opts?: CreateItemOptions) => void>(() => {});
@@ -124,6 +126,7 @@ function CreateItemDialog({ initial, onClose }: { initial: CreateItemOptions; on
       const item = await create.mutateAsync({
         projectId: project.id,
         parentId: parentId === NO_PARENT ? null : parentId,
+        sprintId: project.key === initial.projectKey && boardTypes(project.itemTypes).includes(type) ? initial.sprintId : undefined,
         type,
         title: title.trim(),
         description,

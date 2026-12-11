@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { AuthResponse, AuthUser, OrgPermission, OrgSummary } from "@mixedlane/shared";
+import type { AuthResponse, AuthUser, LoginResult, OrgPermission, OrgSummary } from "@mixedlane/shared";
 import { api } from "./api";
 import { getCurrentOrg, isOffline, onOffline, onSession, refreshSession, setSession } from "./session";
 
@@ -14,7 +14,7 @@ interface AuthState {
 }
 
 interface AuthApi extends AuthState {
-  login: (email: string, password: string) => Promise<AuthResponse>;
+  login: (email: string, password: string) => Promise<LoginResult>;
   register: (input: { name: string; email: string; password: string; orgName: string }) => Promise<AuthResponse>;
   /** Signs in with a session returned elsewhere (e.g. accepting an invite). */
   adopt: (session: AuthResponse) => void;
@@ -43,7 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const s = await api.auth.login(email, password);
-    setSession(s);
+    if (!("challenge" in s)) setSession(s);
     return s;
   }, []);
 
@@ -69,6 +69,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const me = await api.auth.me();
     setState((s) => ({ ...s, user: me.user, orgs: me.orgs }));
   }, []);
+  useEffect(() => {
+    const securityChanged = () => { void reload().catch(() => {}); };
+    window.addEventListener("mixedlane:org-security", securityChanged);
+    return () => window.removeEventListener("mixedlane:org-security", securityChanged);
+  }, [reload]);
 
   const value = useMemo<AuthApi>(() => ({ ...state, login, register, adopt, logout, reload }), [state, login, register, adopt, logout, reload]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,11 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { format } from "date-fns";
 import { X } from "lucide-react";
-import { TYPE_LABELS, type ItemUpdate, type WorkItemDetail } from "@mixedlane/shared";
+import { TYPE_LABELS, boardTypes, type ItemUpdate, type WorkItemDetail } from "@mixedlane/shared";
 import { Input } from "@/components/ui/input";
 import { AssigneePicker, PriorityPicker, StatusPicker } from "@/components/pickers";
 import { TypeIcon } from "@/components/common";
 import { useProjectScope } from "@/lib/project";
+import { api } from "@/lib/api";
+import { useSprintAction, useSprints } from "@/hooks/queries";
+import { AgentBadge } from "./TicketMetadata";
 import { HierarchyFields } from "./HierarchyFields";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -90,7 +93,10 @@ function Labels({ labels, onChange }: { labels: string[]; onChange: (l: string[]
 
 export function FieldsPanel({ item, onSave }: { item: WorkItemDetail; onSave: (patch: ItemUpdate) => Promise<unknown> | void }) {
   // Without item.update every field below is read-only (a disabled fieldset disables them all).
-  const canEdit = useProjectScope().can("item.update");
+  const { can, project } = useProjectScope();
+  const canEdit = can("item.update");
+  const { data: sprints = [], isPending } = useSprints(project.key);
+  const sprintAction = useSprintAction();
   return (
     <fieldset disabled={!canEdit} className="divide-y disabled:[&_input]:cursor-default">
       <div className="pb-2">
@@ -109,6 +115,13 @@ export function FieldsPanel({ item, onSave }: { item: WorkItemDetail; onSave: (p
           </span>
         </Field>
         <HierarchyFields item={item} onSave={onSave} />
+        {boardTypes(project.itemTypes).includes(item.type) && (sprints.length > 0 || item.sprintId) && <Field label="Sprint">
+          <select aria-label="Sprint" className="h-8 w-full rounded-md border bg-background px-2" disabled={isPending || sprintAction.isPending} value={item.sprintId ?? ""}
+            onChange={(event) => { const id = event.target.value; sprintAction.mutate(() => api.sprints.assign(project.key, item.id, id || null)); }}>
+            <option value="">Backlog</option>
+            {sprints.filter((sprint) => sprint.state !== "closed" || sprint.id === item.sprintId).map((sprint) => <option key={sprint.id} value={sprint.id}>{sprint.name} ({sprint.state})</option>)}
+          </select>
+        </Field>}
         <Field label="Labels">
           <Labels labels={item.labels} onChange={(labels) => onSave({ labels })} />
         </Field>
@@ -130,6 +143,7 @@ export function FieldsPanel({ item, onSave }: { item: WorkItemDetail; onSave: (p
         </Field>
       </div>
       <div className="space-y-1 pt-3 text-xs text-muted-foreground">
+        <AgentBadge item={item} />
         <p>Created {format(new Date(item.createdAt), "MMM d, yyyy 'at' HH:mm")}</p>
         <p>Updated {format(new Date(item.updatedAt), "MMM d, yyyy 'at' HH:mm")}</p>
       </div>

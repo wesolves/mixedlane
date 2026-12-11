@@ -33,12 +33,12 @@ export function useProjectScope(): Scope {
 
 const org = () => `/${getCurrentOrg() ?? ""}`;
 
-export type OrgSettingsTab = "general" | "members" | "teams" | "agents" | "mixdi" | "integrations";
+export type OrgSettingsTab = "general" | "members" | "teams" | "agents" | "mixdi" | "integrations" | "security";
 
 export const paths = {
   projects: () => `${org()}/projects`,
   newProject: () => `${org()}/projects/new`,
-  project: (key: string, tab?: "board" | "list" | "settings") => `${org()}/projects/${key}${tab ? `/${tab}` : ""}`,
+  project: (key: string, tab?: "board" | "list" | "sprints" | "completed" | "settings") => `${org()}/projects/${key}${tab ? `/${tab}` : ""}`,
   projectSettings: (key: string, section?: "github" | "access") => `${org()}/projects/${key}/settings${section ? `/${section}` : ""}`,
   item: (projectKey: string, item: { key: string; type: ItemType }) => `${org()}/projects/${projectKey}/${item.type}/${item.key}`,
   orgSettings: (tab: OrgSettingsTab = "general") => `${org()}/settings/${tab}`,

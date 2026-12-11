@@ -8,6 +8,7 @@ import { AgentsService, isApiKey } from "../agents/agents.service";
 import { OrgsService } from "../orgs/orgs.service";
 import { AuthService } from "./auth.service";
 import { verifyAccessToken } from "./crypto";
+import { orgAllowsSession } from "./two-factor.service";
 
 /**
  * Global guard:
@@ -61,12 +62,14 @@ export class AuthGuard implements CanActivate {
     if (!orgRef) throw new AppError(400, "Select an organization (X-Org header)");
     const membership = await this.orgs.membership(req.auth.userId, orgRef);
     if (!membership) throw new AppError(404, "Organization not found");
+    if (!orgAllowsSession(membership.requireTwoFactor, req.auth)) throw new AppError(403, "This organization requires two-factor authentication.", "org_two_factor_required");
     req.ctx = {
       orgId: membership.id,
       orgSlug: membership.slug,
       orgRole: membership.role,
       orgPermissions: ORG_ROLE_PERMISSIONS[membership.role],
       userId: req.auth.userId,
+      auth: req.auth,
       actor: { type: "user", id: req.auth.userId, name: req.auth.name },
     };
     return true;

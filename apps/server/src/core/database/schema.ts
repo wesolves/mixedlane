@@ -61,6 +61,11 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   avatarUrl: text("avatar_url"),
   passwordHash: text("password_hash"),
+  totpSecretEnc: text("totp_secret_enc"),
+  totpLastStep: integer("totp_last_step"),
+  recoveryCodeHashes: jsonb("recovery_code_hashes").$type<string[]>().notNull().default([]),
+  mfaFailures: integer("mfa_failures").notNull().default(0),
+  mfaLockedUntil: ts("mfa_locked_until"),
   emailVerifiedAt: ts("email_verified_at"),
   /** "Stay signed in for": refresh-token lifetime in days, renewed on every refresh (sliding). */
   sessionDays: integer("session_days").notNull().default(30),
@@ -78,12 +83,23 @@ export const sessions = pgTable(
     tokenHash: text("token_hash").notNull().unique(),
     expiresAt: ts("expires_at").notNull(),
     revokedAt: ts("revoked_at"),
+    mfaVerifiedAt: ts("mfa_verified_at"),
+    reauthenticatedAt: ts("reauthenticated_at"),
     userAgent: text("user_agent"),
     ip: text("ip"),
     createdAt: createdAt(),
   },
   (t) => [index("sessions_user_idx").on(t.userId), index("sessions_family_idx").on(t.familyId)],
 );
+
+export const mfaChallenges = pgTable("mfa_challenges", {
+  tokenHash: text("token_hash").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  purpose: text("purpose").$type<"login" | "setup">().notNull(),
+  familyId: uuid("family_id"),
+  pendingSecretEnc: text("pending_secret_enc"),
+  expiresAt: ts("expires_at").notNull(),
+}, (t) => [index("mfa_challenges_user_idx").on(t.userId, t.purpose), index("mfa_challenges_expiry_idx").on(t.expiresAt)]);
 
 export const authTokens = pgTable("auth_tokens", {
   id: id(),
@@ -101,6 +117,7 @@ export const orgs = pgTable("orgs", {
   id: id(),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
+  requireTwoFactor: boolean("require_two_factor").notNull().default(false),
   agentSkill: text("agent_skill"),
   agentSkillVersion: integer("agent_skill_version").notNull().default(0),
   createdAt: createdAt(),
@@ -240,12 +257,26 @@ export const projectRevocations = pgTable("project_revocations", {
   createdAt: createdAt(),
 }, (t) => [primaryKey({ columns: [t.projectId, t.userId] })]);
 
+export const sprints = pgTable("sprints", {
+  id: id(),
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  goal: text("goal").notNull(),
+  startDate: text("start_date").notNull(),
+  endDate: text("end_date").notNull(),
+  state: text("state").$type<"planned" | "active" | "closed">().notNull().default("planned"),
+}, (t) => [
+  index("sprints_project_idx").on(t.projectId),
+  uniqueIndex("sprints_one_active_idx").on(t.projectId).where(sql`${t.state} = 'active'`),
+]);
+
 export const workItems = pgTable(
   "work_items",
   {
     id: id(),
     orgId: uuid("org_id").notNull().references(() => orgs.id, { onDelete: "cascade" }),
     projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    sprintId: uuid("sprint_id").references(() => sprints.id, { onDelete: "set null" }),
     parentId: uuid("parent_id").references((): any => workItems.id, { onDelete: "cascade" }), // eslint-disable-line @typescript-eslint/no-explicit-any
     type: text("type").$type<ItemType>().notNull(),
     key: text("key").notNull(),
@@ -268,6 +299,7 @@ export const workItems = pgTable(
   (t) => [
     uniqueIndex("work_items_org_key_idx").on(t.orgId, t.key),
     index("work_items_project_idx").on(t.projectId),
+    index("work_items_sprint_idx").on(t.sprintId),
     index("work_items_parent_idx").on(t.parentId),
     index("work_items_agent_creator_idx").on(t.createdByAgentId, t.projectId),
   ],
@@ -552,6 +584,16 @@ export const whatsappSessions = pgTable("whatsapp_sessions", {
   id: uuid("id").primaryKey(), orgId: uuid("org_id").notNull().references(() => orgs.id, { onDelete: "cascade" }),
   name: text("name").notNull(), webhookId: text("webhook_id"), managed: boolean("managed").notNull().default(true),
   defaultProjectId: uuid("default_project_id").references(() => projects.id, { onDelete: "set null" }),
+  gateway: text("gateway").$type<"openwa" | "evolution">().notNull().default("openwa"),
+  remoteName: text("remote_name"),
+  gatewayHost: text("gateway_host"),
+  webhookSecretEnc: text("webhook_secret_enc"),
+}, (t) => [uniqueIndex("whatsapp_evolution_instance_idx").on(t.gatewayHost, t.remoteName).where(sql`${t.gateway} = 'evolution'`)]);
+export const whatsappEvolutionConnections = pgTable("whatsapp_evolution_connections", {
+  orgId: uuid("org_id").primaryKey().references(() => orgs.id, { onDelete: "cascade" }),
+  baseUrl: text("base_url").notNull(),
+  apiKeyEnc: text("api_key_enc").notNull(),
+  callbackUrl: text("callback_url").notNull(),
 });
 export const whatsappContacts = pgTable("whatsapp_contacts", {
   id: id(), orgId: uuid("org_id").notNull().references(() => orgs.id, { onDelete: "cascade" }),

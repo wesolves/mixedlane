@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import {
   allowedParentTypes,
+  boardTypes,
   canHaveParent,
   formatItemKey,
   TYPE_LABELS,
@@ -17,7 +18,7 @@ import {
   type WorkItemSummary,
 } from "@mixedlane/shared";
 import { DB, type Db, type Executor, type Tx } from "../../core/database/database";
-import { comments, ghEntities, ghLinks, orgMembers, projects, users, workItems } from "../../core/database/schema";
+import { agents, comments, ghEntities, ghLinks, orgMembers, projects, sprints, users, workItems } from "../../core/database/schema";
 import { AppError, notFound } from "../../core/http";
 import type { Actor, RequestContext } from "../../core/context";
 import { EventBus } from "../../core/events";
@@ -132,6 +133,11 @@ export class ItemsService {
       }
       // Validate after taking the project counter lock: a concurrent transfer may have moved the parent.
       await this.assertParent(orgId, project, input.type, input.parentId, tx);
+      if (input.sprintId) {
+        if (!boardTypes(project.itemTypes).includes(input.type)) throw new AppError(400, "This ticket type cannot be assigned to sprints");
+        const [sprint] = await tx.select({ state: sprints.state }).from(sprints).where(and(eq(sprints.projectId, project.id), eq(sprints.id, input.sprintId)));
+        if (!sprint || sprint.state === "closed") throw new AppError(409, "This sprint is no longer available");
+      }
       const [{ max }] = await tx
         .select({ max: sql<number>`coalesce(max(${workItems.sortOrder}), 0)` })
         .from(workItems)
@@ -143,6 +149,7 @@ export class ItemsService {
           createdByAgentId: actor.type === "agent" ? actor.id : null,
           projectId: project.id,
           parentId: input.parentId ?? null,
+          sprintId: input.sprintId ?? null,
           type: input.type,
           key: formatItemKey(project.key, counter, project.keyDigits),
           title: input.title,
@@ -221,16 +228,50 @@ export class ItemsService {
     const current = await this.get(orgId, id);
     this.assertStatus(await this.projects.get(orgId, current.projectId), move.status);
     const moved = await this.db.transaction(async (tx) => {
-      await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, current.projectId)).for("update");
-      const fresh = await this.get(orgId, id, tx);
+      const [project] = await tx.select().from(projects).where(eq(projects.id, current.projectId)).for("update");
+      if (!project) throw notFound("Project");
+      this.assertStatus(project, move.status);
+      const [fresh] = await tx.select().from(workItems).where(and(eq(workItems.id, id), eq(workItems.orgId, orgId))).for("update");
+      if (!fresh) throw notFound("Work item");
       if (fresh.projectId !== current.projectId) throw new AppError(409, "This ticket moved to another project. Reload before changing its status.");
+      let sortOrder: number;
+      if ("sortOrder" in move) {
+        sortOrder = move.sortOrder;
+      } else {
+        const stale = () => new AppError(409, "The board changed. Refresh and try your move again.");
+        if (fresh.updatedAt.toISOString() !== move.expectedUpdatedAt) throw stale();
+        const ranked = await tx.select({ id: workItems.id, rank: workItems.sortOrder, updatedAt: workItems.updatedAt })
+          .from(workItems).where(and(eq(workItems.projectId, project.id), eq(workItems.status, move.status)))
+          .orderBy(asc(workItems.sortOrder), asc(workItems.key));
+        const others = ranked.filter((item) => item.id !== id);
+        const { placement } = move;
+        let index = placement.position === "first" ? 0 : others.length;
+        if ("anchorId" in placement) {
+          const anchor = others.findIndex((item) => item.id === placement.anchorId);
+          if (anchor < 0 || others[anchor].updatedAt.toISOString() !== placement.anchorUpdatedAt) throw stale();
+          index = anchor + (placement.position === "after" ? 1 : 0);
+        }
+        const lower = others[index - 1]?.rank;
+        const upper = others[index]?.rank;
+        sortOrder = lower === undefined ? (upper ?? 2000) - 1000 : upper === undefined ? lower + 1000 : lower / 2 + upper / 2;
+        if ((lower !== undefined && sortOrder <= lower) || (upper !== undefined && sortOrder >= upper)) {
+          // Existing equal ranks or exhausted fractional space require a fresh set of ranks.
+          const ids = others.map((item) => item.id);
+          ids.splice(index, 0, id);
+          await tx.execute(sql`UPDATE work_items AS w
+            SET sort_order = r.ordinality * 1000
+            FROM unnest(ARRAY[${sql.join(ids.map((itemId) => sql`${itemId}::uuid`), sql`, `)}]) WITH ORDINALITY AS r(id, ordinality)
+            WHERE w.id = r.id`);
+          sortOrder = (index + 1) * 1000;
+        }
+      }
       const [row] = await tx
         .update(workItems)
-        .set({ status: move.status, sortOrder: move.sortOrder, updatedAt: new Date() })
+        .set({ status: move.status, sortOrder, updatedAt: new Date() })
         .where(eq(workItems.id, id))
         .returning();
-      if (current.status !== move.status) {
-        await this.activity.log(tx, orgId, id, actor, "moved", { field: "status", from: current.status, to: move.status });
+      if (fresh.status !== move.status) {
+        await this.activity.log(tx, orgId, id, actor, "moved", { field: "status", from: fresh.status, to: move.status });
       }
       return row;
     });
@@ -272,7 +313,7 @@ export class ItemsService {
         const oldStatus = source.statuses.find((s) => s.id === prev.status);
         const status = target.statuses.find((s) => s.id === prev.status && s.category === oldStatus?.category) ?? target.statuses.find((s) => s.category === oldStatus?.category);
         if (!status) throw new AppError(400, `The destination workflow has no status for ${oldStatus?.category ?? prev.status}`);
-        const [item] = await tx.update(workItems).set({ projectId: target.id, key: formatItemKey(target.key, target.itemCounter + n + 1, target.keyDigits), parentId: prev.id === id ? input.parentId : prev.parentId, status: status.id, updatedAt: new Date() }).where(eq(workItems.id, prev.id)).returning();
+        const [item] = await tx.update(workItems).set({ projectId: target.id, sprintId: null, key: formatItemKey(target.key, target.itemCounter + n + 1, target.keyDigits), parentId: prev.id === id ? input.parentId : prev.parentId, status: status.id, updatedAt: new Date() }).where(eq(workItems.id, prev.id)).returning();
         await this.activity.log(tx, orgId, item.id, actor, "moved", { field: "project", from: `${source.key} · ${prev.key}`, to: `${target.key} · ${item.key}` });
         result.push({ prev, item });
       }
@@ -335,10 +376,16 @@ export class ItemsService {
     };
 
     const out = new Map<string, WorkItemSummary>();
+    const itemIds = new Set(all.map((item) => item.id));
+    const creatorIds = [...new Set(all.flatMap((item) => item.createdByAgentId ? [item.createdByAgentId] : []))];
+    const creators = creatorIds.length ? await this.db.select({ id: agents.id, name: agents.name }).from(agents)
+      .where(and(eq(agents.orgId, orgId), inArray(agents.id, creatorIds))) : [];
+    const creatorNames = new Map(creators.map(({ id, name }) => [id, name]));
     for (const it of all) {
       out.set(it.id, {
         ...(toItemDto(it) as unknown as WorkItemSummary),
-        parentId: it.parentId && all.some((p) => p.id === it.parentId) ? it.parentId : null,
+        parentId: it.parentId && itemIds.has(it.parentId) ? it.parentId : null,
+        creatorAgentName: it.createdByAgentId ? creatorNames.get(it.createdByAgentId) : undefined,
         childCount: children.get(it.id)?.length ?? 0,
         progress: progressOf(it),
         commentCount: counts.get(it.id) ?? 0,

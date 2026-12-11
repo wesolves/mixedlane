@@ -8,6 +8,7 @@ import { StatusPicker } from "@/components/pickers";
 import { useCreateItem, useUpdateItem } from "@/hooks/queries";
 import { cn } from "@/lib/utils";
 import { useProjectScope } from "@/lib/project";
+import { AgentBadge, UpdatedTime } from "./TicketMetadata";
 
 export type OpenItem = (item: { key: string; type: ItemType }) => void;
 
@@ -46,6 +47,7 @@ export function ItemRow({ item, onOpen }: { item: WorkItemSummary; onOpen: OpenI
         </span>
       )}
       {item.dueDate && <DueDate date={item.dueDate} done={done} />}
+      <AgentBadge item={item} />
       <PriorityIcon priority={item.priority} />
       <div onClick={(e) => e.stopPropagation()}>
         <StatusPicker value={item.status} onChange={(status) => update.mutate({ id: item.id, patch: { status } })} />
@@ -60,8 +62,16 @@ export function ItemCard({ item, onOpen }: { item: WorkItemSummary; onOpen: Open
   const status = useProjectScope().statusById(item.status);
   const pct = item.progress.total ? Math.round((item.progress.done / item.progress.total) * 100) : 0;
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onOpen(item)}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          onOpen(item);
+        }
+      }}
       className="group flex flex-col rounded-xl border bg-card p-4 text-left shadow-xs transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md"
     >
       <div className="flex items-center gap-2">
@@ -81,10 +91,12 @@ export function ItemCard({ item, onOpen }: { item: WorkItemSummary; onOpen: Open
         <div className="mt-3 flex items-center gap-2">
           <PriorityIcon priority={item.priority} />
           {item.dueDate && <DueDate date={item.dueDate} done={status.category === "done"} />}
+          <AgentBadge item={item} />
+          <UpdatedTime value={item.updatedAt} />
           {item.assignee && <UserAvatar name={item.assignee} className="ml-auto" />}
         </div>
       </div>
-    </button>
+    </div>
   );
 }
 

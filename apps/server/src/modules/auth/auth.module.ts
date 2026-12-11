@@ -6,12 +6,13 @@ import { OrgsService } from "../orgs/orgs.service";
 import { AuthController, InviteLinksController } from "./auth.controller";
 import { AuthGuard } from "./auth.guard";
 import { AuthService } from "./auth.service";
+import { TwoFactorService } from "./two-factor.service";
 
 @Global()
 @Module({
   imports: [ThrottlerModule.forRoot([{ name: "default", ttl: 60_000, limit: 1000 }])],
   controllers: [AuthController, InviteLinksController, OrgsController, CurrentOrgController],
-  providers: [AuthService, OrgsService, { provide: APP_GUARD, useClass: AuthGuard }],
-  exports: [AuthService, OrgsService],
+  providers: [AuthService, TwoFactorService, OrgsService, { provide: APP_GUARD, useClass: AuthGuard }],
+  exports: [AuthService, TwoFactorService, OrgsService],
 })
 export class AuthModule {}

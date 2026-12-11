@@ -36,6 +36,8 @@ export interface WorkItem {
   id: string;
   projectId: string;
   parentId: string | null;
+  sprintId: string | null;
+  createdByAgentId?: string | null;
   type: ItemType;
   key: string;
   title: string;
@@ -57,6 +59,7 @@ export interface WorkItem {
 
 /** Work item plus rolled-up info used by lists and cards. */
 export interface WorkItemSummary extends WorkItem {
+  creatorAgentName?: string;
   childCount: number;
   /** Progress of all descendants (leaf-level done / total). */
   progress: Progress;
@@ -64,6 +67,18 @@ export interface WorkItemSummary extends WorkItem {
   /** Linked GitHub activity (absent when nothing is linked). */
   dev?: DevSummary;
 }
+
+export interface Sprint {
+  id: string;
+  projectId: string;
+  name: string;
+  goal: string;
+  startDate: string;
+  endDate: string;
+  state: "planned" | "active" | "closed";
+}
+
+export type SprintInput = Pick<Sprint, "name" | "goal" | "startDate" | "endDate">;
 
 export interface Breadcrumb {
   id: string;

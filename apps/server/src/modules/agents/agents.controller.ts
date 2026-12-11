@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { Ctx, type RequestContext } from "../../core/context";
 import { ZBody } from "../../core/zod-body";
 import { AgentsService } from "./agents.service";
+import { requireFreshVerification } from "../auth/two-factor.service";
 
 /** Managing AI agents needs the `agent.manage` org permission (owners and admins). */
 @ApiTags("AI agents")
@@ -34,6 +35,7 @@ export class AgentsController {
   @Post()
   create(@Ctx() ctx: RequestContext, @ZBody(agentCreateSchema) body: z.output<typeof agentCreateSchema>) {
     this.agents.assertManageable(ctx);
+    requireFreshVerification(ctx.auth);
     return this.agents.create(ctx, body);
   }
 
@@ -46,6 +48,7 @@ export class AgentsController {
   @Patch(":id")
   update(@Ctx() ctx: RequestContext, @Param("id") id: string, @ZBody(agentUpdateSchema) body: z.output<typeof agentUpdateSchema>) {
     this.agents.assertManageable(ctx);
+    requireFreshVerification(ctx.auth);
     return this.agents.update(ctx, id, body);
   }
 
@@ -59,6 +62,7 @@ export class AgentsController {
   @Post(":id/keys")
   createKey(@Ctx() ctx: RequestContext, @Param("id") id: string, @ZBody(apiKeyCreateSchema) body: z.output<typeof apiKeyCreateSchema>) {
     this.agents.assertManageable(ctx);
+    requireFreshVerification(ctx.auth);
     return this.agents.createKey(ctx, id, body);
   }
 
@@ -72,6 +76,7 @@ export class AgentsController {
   @Put(":id/grants")
   setGrant(@Ctx() ctx: RequestContext, @Param("id") id: string, @ZBody(agentGrantSchema) body: z.output<typeof agentGrantSchema>) {
     this.agents.assertManageable(ctx);
+    requireFreshVerification(ctx.auth);
     return this.agents.setGrant(ctx, id, body);
   }
 

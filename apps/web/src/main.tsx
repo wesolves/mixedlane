@@ -10,6 +10,7 @@ import { AuthProvider } from "@/lib/auth";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { ProjectLayout } from "@/pages/ProjectLayout";
 import { OverviewPage } from "@/pages/OverviewPage";
+import { CompletedPage, SprintsPage } from "@/pages/SprintsPage";
 import { BoardPage } from "@/pages/BoardPage";
 import { ListPage } from "@/pages/ListPage";
 import { ItemPage } from "@/pages/ItemPage";
@@ -20,6 +21,7 @@ import { MixdiPage } from "@/pages/MixdiPage";
 import { OrgSettingsPage } from "@/pages/org/OrgSettingsPage";
 import { RequireOrg, RootRedirect } from "@/pages/OrgGate";
 import { OAuthConsentPage } from "@/pages/OAuthConsentPage";
+import { AccountSecurityPage, VerificationPrompt } from "@/pages/auth/AccountSecurityPage";
 import { DocsHome } from "@/pages/docs/DocsHome";
 import { SpaceHome, SpaceLayout } from "@/pages/docs/SpaceLayout";
 import { PageRoute } from "@/pages/docs/PageView";
@@ -51,6 +53,7 @@ function Root() {
     <AuthProvider>
       <CreateItemProvider>
         <Outlet />
+        <VerificationPrompt />
       </CreateItemProvider>
     </AuthProvider>
   );
@@ -70,6 +73,7 @@ const router = createBrowserRouter([
       { path: "verify-email", element: <VerifyEmailPage /> },
       { path: "invite/:token", element: <InvitePage /> },
       { path: "oauth/authorize", element: <OAuthConsentPage /> },
+      { path: "account/security", element: <AccountSecurityPage /> },
       {
         path: ":org",
         element: <RequireOrg />,
@@ -102,6 +106,8 @@ const router = createBrowserRouter([
                       { index: true, element: <OverviewPage /> },
                       { path: "board", element: <BoardPage /> },
                       { path: "list", element: <ListPage /> },
+                      { path: "sprints", element: <SprintsPage /> },
+                      { path: "completed", element: <CompletedPage /> },
                       { path: "settings", element: <SettingsPage /> },
                       { path: "settings/github", element: <SettingsPage section="github" /> },
                       { path: "settings/access", element: <SettingsPage section="access" /> },

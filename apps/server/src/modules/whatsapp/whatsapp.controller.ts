@@ -2,12 +2,13 @@ import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Module, Param
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import type { Request } from "express";
 import { z } from "zod";
-import { aiModelListSchema, itemCreateSchema, whatsappSettingsSchema, type AiModelListInput, type ItemCreate, type WhatsappSettingsInput } from "@mixedlane/shared";
+import { aiModelListSchema, evolutionSettingsSchema, itemCreateSchema, whatsappSettingsSchema, type AiModelListInput, type EvolutionSettingsInput, type ItemCreate, type WhatsappSettingsInput } from "@mixedlane/shared";
 import { Ctx, Public, type RequestContext } from "../../core/context";
 import { ZodPipe } from "../../core/http";
 import { requireOrg } from "../access/access.service";
 import { WorkModule } from "../work/work.module";
 import { WhatsappService } from "./whatsapp.service";
+import { EvolutionService } from "./evolution.service";
 
 const accountSchema = z.object({ name: z.string().regex(/^[a-zA-Z0-9-]{3,25}$/) });
 const contactSchema = z.object({ phone: z.string().regex(/^\+?\d{6,20}$/).transform((s) => s.replace(/^\+/, "")), userId: z.string().uuid() });
@@ -61,5 +62,53 @@ export class WhatsappController {
   }
 }
 
-@Module({ imports: [WorkModule], controllers: [WhatsappController], providers: [WhatsappService], exports: [WhatsappService] })
+const linkedInstance = new ZodPipe(z.object({ name: z.string().regex(/^[a-zA-Z0-9_.-]{1,120}$/).refine((name) => name !== "." && name !== "..") }));
+
+@ApiTags("WhatsApp Evolution API")
+@ApiBearerAuth()
+@Controller("whatsapp/evolution")
+export class WhatsappEvolutionController {
+  constructor(private readonly evolution: EvolutionService, private readonly wa: WhatsappService) {}
+
+  @Get("settings")
+  settings(@Ctx() ctx: RequestContext) { return this.evolution.settings(ctx); }
+
+  @Put("settings")
+  save(@Ctx() ctx: RequestContext, @Body(new ZodPipe(evolutionSettingsSchema)) body: EvolutionSettingsInput) { return this.evolution.save(ctx, body); }
+
+  @Post("test")
+  @HttpCode(200)
+  test(@Ctx() ctx: RequestContext, @Body(new ZodPipe(evolutionSettingsSchema)) body: EvolutionSettingsInput) { return this.evolution.test(ctx, body); }
+
+  @Get("accounts")
+  accounts(@Ctx() ctx: RequestContext) { return this.evolution.list(ctx); }
+
+  @Get("available")
+  available(@Ctx() ctx: RequestContext) { return this.evolution.available(ctx); }
+
+  @Post("accounts")
+  create(@Ctx() ctx: RequestContext, @Body(new ZodPipe(accountSchema)) body: { name: string }) { return this.evolution.add(ctx, body.name, true); }
+
+  @Post("link")
+  link(@Ctx() ctx: RequestContext, @Body(linkedInstance) body: { name: string }) { return this.evolution.add(ctx, body.name, false); }
+
+  @Post("accounts/:id/start")
+  start(@Ctx() ctx: RequestContext, @Param("id", uuid) id: string) { return this.evolution.start(ctx, id); }
+
+  @Get("accounts/:id/qr")
+  @Header("Cache-Control", "no-store")
+  qr(@Ctx() ctx: RequestContext, @Param("id", uuid) id: string) { return this.evolution.qr(ctx, id); }
+
+  @Delete("accounts/:id")
+  remove(@Ctx() ctx: RequestContext, @Param("id", uuid) id: string) { return this.evolution.remove(ctx, id); }
+
+  @Public()
+  @Post("webhook/:orgId/:id")
+  @HttpCode(202)
+  webhook(@Param("orgId", uuid) orgId: string, @Param("id", uuid) id: string, @Body() body: unknown, @Headers("x-mixedlane-evolution-secret") secret?: string) {
+    return this.wa.receiveEvolution(orgId, id, body, secret);
+  }
+}
+
+@Module({ imports: [WorkModule], controllers: [WhatsappController, WhatsappEvolutionController], providers: [WhatsappService, EvolutionService], exports: [WhatsappService] })
 export class WhatsappModule {}
