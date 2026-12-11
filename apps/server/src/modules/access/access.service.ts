@@ -53,12 +53,12 @@ export class AccessService {
    */
   async contextFor(orgId: string, userId: string): Promise<RequestContext | null> {
     const [row] = await this.db
-      .select({ role: orgMembers.role, slug: orgs.slug, name: users.name })
+      .select({ role: orgMembers.role, slug: orgs.slug, name: users.name, requireTwoFactor: orgs.requireTwoFactor, enrolled: sql<boolean>`${users.totpSecretEnc} IS NOT NULL` })
       .from(orgMembers)
       .innerJoin(orgs, eq(orgs.id, orgMembers.orgId))
       .innerJoin(users, eq(users.id, orgMembers.userId))
       .where(and(eq(orgMembers.orgId, orgId), eq(orgMembers.userId, userId)));
-    if (!row) return null;
+    if (!row || (row.requireTwoFactor && !row.enrolled)) return null;
     return {
       orgId,
       orgSlug: row.slug,

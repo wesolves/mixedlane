@@ -16,6 +16,9 @@ export interface AuthInfo {
   sessionId: string;
   email: string;
   name: string;
+  mfaEnabled: boolean;
+  mfaVerifiedAt: Date | null;
+  reauthenticatedAt: Date | null;
 }
 
 /** Org-scoped request context. Every tenant query is scoped by `orgId`. */
@@ -25,6 +28,7 @@ export interface RequestContext {
   orgRole: OrgRole;
   orgPermissions: OrgPermission[];
   userId: string | null;
+  auth?: AuthInfo;
   /** Set when an AI agent calls with an API key (userId is then null). */
   agent?: { id: string; keyId: string; name: string; docAccess: "none" | "read" | "write"; itemScope?: "own" | "all"; pageScope?: "own" | "all"; planningMode: "auto" | "propose"; canCreateProjects: boolean };
   actor: Actor;

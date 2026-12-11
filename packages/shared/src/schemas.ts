@@ -51,6 +51,7 @@ export const projectUpdateSchema = projectCreateSchema.omit({ key: true, keyDigi
 
 export const itemCreateSchema = z.object({
   projectId: z.string().min(1),
+  sprintId: z.string().uuid().optional(),
   parentId: z.string().nullable().optional(),
   type: z.enum(ITEM_TYPES),
   title: z.string().trim().min(1, "Title is required").max(300),
@@ -88,10 +89,17 @@ export const itemTransferSchema = z.object({
   parentId: z.string().uuid().nullable().default(null),
 });
 
-export const itemMoveSchema = z.object({
-  status: z.string().max(40),
-  sortOrder: z.number(),
-});
+export const itemMoveSchema = z.union([
+  z.object({
+    status: z.string().max(40),
+    expectedUpdatedAt: z.string().datetime(),
+    placement: z.discriminatedUnion("position", [
+      z.object({ position: z.enum(["first", "last"]) }),
+      z.object({ position: z.enum(["before", "after"]), anchorId: z.string().uuid(), anchorUpdatedAt: z.string().datetime() }),
+    ]),
+  }),
+  z.object({ status: z.string().max(40), sortOrder: z.number().finite() }),
+]);
 
 export const commentCreateSchema = z.object({
   body: z.string().trim().min(1, "Comment cannot be empty").max(50000),

@@ -17,6 +17,7 @@ import { AccessService } from "../access/access.service";
 import { AgentsService, isApiKey } from "../agents/agents.service";
 import { AuthService } from "../auth/auth.service";
 import { verifyAccessToken } from "../auth/crypto";
+import { orgAllowsSession } from "../auth/two-factor.service";
 import { OrgsService } from "../orgs/orgs.service";
 import { DocsModule } from "../docs/docs.controller";
 import { DocsService } from "../docs/docs.service";
@@ -107,6 +108,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect, OnMo
     if (!claims || !session) throw new Error("unauthorized");
     const membership = org ? await this.orgs.membership(claims.sub, org) : null;
     if (!membership) throw new Error("org_not_found");
+    if (!orgAllowsSession(membership.requireTwoFactor, session)) throw new Error("org_two_factor_required");
     socket.data = { userId: claims.sub, sessionId: claims.sid, name: session.name, orgId: membership.id };
     // Join rooms before the client sees "connect", so no event slips through.
     await this.sync(socket);
@@ -117,8 +119,13 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayDisconnect, OnMo
   }
 
   /** Current context for a socket (null = no longer a member). */
-  private context(socket: LiveSocket): Promise<RequestContext | null> {
+  private async context(socket: LiveSocket): Promise<RequestContext | null> {
     if (socket.data.apiKey) return this.agents.authenticate(socket.data.apiKey);
+    const [session, membership] = await Promise.all([
+      this.auth.sessionActive(socket.data.sessionId, socket.data.userId),
+      this.orgs.membership(socket.data.userId, socket.data.orgId),
+    ]);
+    if (!session || !membership || !orgAllowsSession(membership.requireTwoFactor, session)) return null;
     return this.access.contextFor(socket.data.orgId, socket.data.userId);
   }
 

@@ -1,13 +1,15 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, gt, inArray, isNull } from "drizzle-orm";
-import type { AuthResponse, AuthUser } from "@mixedlane/shared";
+import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
+import type { AuthResponse, AuthUser, FactorChallenge } from "@mixedlane/shared";
 import { config } from "../../core/config";
 import { DB, type Db, type Executor } from "../../core/database/database";
-import { authTokens, sessions, teams, users } from "../../core/database/schema";
+import { authTokens, mfaChallenges, sessions, teams, users } from "../../core/database/schema";
+import type { AuthInfo } from "../../core/context";
 import { AppError } from "../../core/http";
 import { MailService, actionEmail } from "../../core/mail";
 import { OrgsService } from "../orgs/orgs.service";
 import { DUMMY_HASH, hashPassword, randomToken, sha256, signAccessToken, verifyPassword } from "./crypto";
+import { TwoFactorService } from "./two-factor.service";
 
 type UserRow = typeof users.$inferSelect;
 
@@ -29,13 +31,15 @@ export interface IssuedSession {
 /** A just-rotated token still works this long (parallel tabs, a response lost on a flaky network). */
 const ROTATION_GRACE_MS = 60_000;
 
-export const toAuthUser = (u: UserRow): AuthUser => ({
+export const toAuthUser = (u: UserRow, verified = false): AuthUser => ({
   id: u.id,
   email: u.email,
   name: u.name,
   avatarUrl: u.avatarUrl,
   emailVerified: !!u.emailVerifiedAt,
   sessionDays: u.sessionDays,
+  twoFactorEnabled: !!u.totpSecretEnc,
+  twoFactorVerified: verified,
 });
 
 @Injectable()
@@ -44,6 +48,7 @@ export class AuthService {
     @Inject(DB) private readonly db: Db,
     private readonly orgs: OrgsService,
     private readonly mail: MailService,
+    private readonly twoFactor: TwoFactorService,
   ) {}
 
   /* ---------- Sessions ---------- */
@@ -52,7 +57,8 @@ export class AuthService {
    * Creates a session. Org lists are filled in by `withOrgs` *after* any surrounding transaction
    * commits — PGlite has a single connection, so querying outside an open transaction would deadlock.
    */
-  private async issue(user: UserRow, meta: SessionMeta, familyId?: string, tx: Executor = this.db): Promise<IssuedSession> {
+  private async issue(user: UserRow, meta: SessionMeta, familyId?: string, tx: Executor = this.db,
+    proof: { mfaVerifiedAt: Date | null; reauthenticatedAt: Date | null } = { mfaVerifiedAt: null, reauthenticatedAt: new Date() }): Promise<IssuedSession> {
     const refreshToken = randomToken();
     // The user's "Stay signed in for" choice; every refresh issues a new token, so this is a sliding window.
     const days = user.sessionDays || config().REFRESH_TOKEN_TTL_DAYS;
@@ -66,6 +72,8 @@ export class AuthService {
         expiresAt: refreshExpiresAt,
         userAgent: meta.userAgent?.slice(0, 300) ?? null,
         ip: meta.ip ?? null,
+        mfaVerifiedAt: proof.mfaVerifiedAt,
+        reauthenticatedAt: proof.reauthenticatedAt,
       })
       .returning();
     const accessToken = await signAccessToken({ sub: user.id, sid: session.id });
@@ -77,7 +85,7 @@ export class AuthService {
       response: {
         accessToken,
         expiresIn: config().ACCESS_TOKEN_TTL_SECONDS,
-        user: toAuthUser(user),
+        user: toAuthUser(user, !!proof.mfaVerifiedAt),
         orgs: [],
       },
     };
@@ -89,15 +97,17 @@ export class AuthService {
   }
 
   /** Is this session still valid? (Checked on every request so logout takes effect immediately.) */
-  async sessionActive(sessionId: string, userId: string): Promise<{ email: string; name: string } | null> {
+  async sessionActive(sessionId: string, userId: string): Promise<Omit<AuthInfo, "sessionId" | "userId"> | null> {
     const [row] = await this.db
-      .select({ email: users.email, name: users.name })
+      .select({ email: users.email, name: users.name, secret: users.totpSecretEnc, mfaVerifiedAt: sessions.mfaVerifiedAt, reauthenticatedAt: sessions.reauthenticatedAt })
       .from(sessions)
       .innerJoin(users, eq(users.id, sessions.userId))
       .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), gt(sessions.expiresAt, new Date())));
     // A session rotated away by /refresh stays valid for its access token's lifetime — only
     // explicit revocation (logout / reuse detection) ends it early; see revokeFamily.
-    return row ?? null;
+    if (!row) return null;
+    const { secret, ...safe } = row;
+    return { ...safe, mfaEnabled: !!secret };
   }
 
   /* ---------- Register / login ---------- */
@@ -123,7 +133,25 @@ export class AuthService {
     const [user] = await this.db.select().from(users).where(eq(users.email, input.email));
     const ok = await verifyPassword(input.password, user?.passwordHash ?? DUMMY_HASH);
     if (!user || !ok) throw new AppError(401, "Incorrect email or password");
-    return this.withOrgs(await this.issue(user, meta));
+    const result = await this.db.transaction(async (tx) => {
+      const [fresh] = await tx.select().from(users).where(eq(users.id, user.id)).for("update");
+      if (!fresh || fresh.passwordHash !== user.passwordHash) throw new AppError(401, "Incorrect email or password");
+      if (fresh.totpSecretEnc) return { challenge: await this.twoFactor.newChallenge(tx, fresh.id, "login") };
+      return { session: await this.issue(fresh, meta, undefined, tx) };
+    });
+    if (result.session) return this.withOrgs(result.session);
+    return { challenge: result.challenge! };
+  }
+
+  async completeLogin(input: FactorChallenge, meta: SessionMeta) {
+    const result = await this.db.transaction(async (tx) => {
+      const verified = await this.twoFactor.finishLogin(tx, input);
+      if (!verified.user) return { error: verified.error };
+      const now = new Date();
+      return { session: await this.issue(verified.user, meta, undefined, tx, { mfaVerifiedAt: now, reauthenticatedAt: now }) };
+    });
+    if (!result.session) throw result.error;
+    return this.withOrgs(result.session);
   }
 
   /**
@@ -141,11 +169,13 @@ export class AuthService {
         throw new AppError(401, "Session was revoked — sign in again");
       }
     }
-    const [user] = await this.db.select().from(users).where(eq(users.id, session.userId));
-    if (!user) throw new AppError(401, "Not signed in");
     const issued = await this.db.transaction(async (tx) => {
-      if (!session.revokedAt) await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.id, session.id));
-      return this.issue(user, meta, session.familyId, tx);
+      const [user] = await tx.select().from(users).where(eq(users.id, session.userId)).for("update");
+      const [active] = await tx.select().from(sessions).where(eq(sessions.id, session.id)).for("update");
+      if (!user || !active || active.expiresAt < new Date() || (user.totpSecretEnc && !active.mfaVerifiedAt)
+        || (active.revokedAt && Date.now() - active.revokedAt.getTime() >= ROTATION_GRACE_MS)) throw new AppError(401, "Sign in again");
+      if (!active.revokedAt) await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.id, active.id));
+      return this.issue(user, meta, active.familyId, tx, active);
     });
     return this.withOrgs(issued);
   }
@@ -170,10 +200,10 @@ export class AuthService {
     await this.db.delete(sessions).where(eq(sessions.userId, userId));
   }
 
-  async me(userId: string) {
+  async me(userId: string, verified = false) {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId));
     if (!user) throw new AppError(401, "Not signed in");
-    return { user: toAuthUser(user), orgs: await this.orgs.listForUser(userId) };
+    return { user: toAuthUser(user, verified), orgs: await this.orgs.listForUser(userId) };
   }
 
   async updateProfile(userId: string, patch: { name?: string; avatarUrl?: string | null; sessionDays?: number }) {
@@ -184,11 +214,15 @@ export class AuthService {
   async changePassword(userId: string, sessionId: string, current: string, next: string) {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId));
     if (!user || !(await verifyPassword(current, user.passwordHash))) throw new AppError(400, "Current password is incorrect");
-    await this.db.update(users).set({ passwordHash: await hashPassword(next), updatedAt: new Date() }).where(eq(users.id, userId));
-    // Sign out every other device.
-    const [mine] = await this.db.select({ familyId: sessions.familyId }).from(sessions).where(eq(sessions.id, sessionId));
-    const others = await this.db.select({ familyId: sessions.familyId }).from(sessions).where(eq(sessions.userId, userId));
-    for (const f of new Set(others.map((o) => o.familyId))) if (f !== mine?.familyId) await this.revokeFamily(f);
+    const passwordHash = await hashPassword(next);
+    await this.db.transaction(async (tx) => {
+      const [fresh] = await tx.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, userId)).for("update");
+      const [mine] = await tx.select({ familyId: sessions.familyId }).from(sessions).where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId)));
+      if (!mine || fresh?.passwordHash !== user.passwordHash) throw new AppError(401, "Sign in again");
+      await tx.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+      await tx.delete(sessions).where(and(eq(sessions.userId, userId), ne(sessions.familyId, mine.familyId)));
+      await tx.delete(mfaChallenges).where(eq(mfaChallenges.userId, userId));
+    });
   }
 
   /* ---------- Email tokens ---------- */
@@ -254,11 +288,12 @@ export class AuthService {
   async resetPassword(token: string, password: string) {
     const userId = await this.consumeToken(token, "password_reset");
     // Reset proves control of the inbox, so the email counts as verified too.
-    await this.db
-      .update(users)
-      .set({ passwordHash: await hashPassword(password), emailVerifiedAt: new Date(), updatedAt: new Date() })
-      .where(eq(users.id, userId));
-    await this.logoutEverywhere(userId);
+    const passwordHash = await hashPassword(password);
+    await this.db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash, emailVerifiedAt: new Date(), updatedAt: new Date() }).where(eq(users.id, userId));
+      await tx.delete(sessions).where(eq(sessions.userId, userId));
+      await tx.delete(mfaChallenges).where(eq(mfaChallenges.userId, userId));
+    });
   }
 
   /* ---------- Invites ---------- */

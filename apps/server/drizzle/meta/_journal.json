@@ -134,6 +134,27 @@
       "when": 1795708800000,
       "tag": "0018_ai_provider_order",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796900000000,
+      "tag": "0019_sprints",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796900000001,
+      "tag": "0020_whatsapp_evolution",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796900000002,
+      "tag": "0021_account_security",
+      "breakpoints": true
     }
   ]
 }

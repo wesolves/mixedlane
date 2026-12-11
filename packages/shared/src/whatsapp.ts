@@ -14,7 +14,7 @@ export interface AiModelOption { id: string; name: string }
 const httpUrl = z.string().url().refine((v) => { const u = new URL(v); return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash; }, "Use an HTTP(S) URL without credentials, query, or fragment");
 const providerSchema = z.object({ model: z.string().trim().max(120).regex(/^[a-zA-Z0-9._:/-]*$/).default(""), apiKey: z.string().max(1000).optional(), removeCredentials: z.boolean().optional() });
 export const whatsappSettingsSchema = z.object({
-  baseUrl: z.string().url().refine((v) => { const u = new URL(v); return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password; }),
+  baseUrl: z.union([z.literal(""), httpUrl]),
   apiKey: z.string().max(1000).optional(),
   callbackUrl: z.string().url(),
   defaultProjectId: z.string().uuid().nullable().default(null),
@@ -32,6 +32,10 @@ export const whatsappSettingsSchema = z.object({
   })),
 });
 export type WhatsappSettingsInput = z.infer<typeof whatsappSettingsSchema>;
+export const evolutionSettingsSchema = z.object({ baseUrl: httpUrl, callbackUrl: httpUrl, apiKey: z.string().trim().max(1000).optional() });
+export type EvolutionSettingsInput = z.infer<typeof evolutionSettingsSchema>;
+export interface EvolutionSettingsInfo { configured: boolean; baseUrl: string; callbackUrl: string; }
+export interface EvolutionInstance { name: string; status: string; phone?: string; }
 export const ticketDraftSchema = z.object({
   type: z.enum(ITEM_TYPES), title: z.string().trim().min(1).max(300),
   description: z.string().min(1).max(30000), priority: z.enum(PRIORITIES),
@@ -44,6 +48,7 @@ export type TicketDraft = z.infer<typeof ticketDraftSchema>;
 export interface WhatsappSettingsInfo {
   providerOrder: AiProvider[];
   configured: boolean; baseUrl: string; callbackUrl: string; hasApiKey: boolean;
+  openWaConfigured?: boolean;
   defaultProjectId: string | null; askProjectEveryTime: boolean;
   providers: Record<typeof AI_PROVIDERS[number], { model: string; configured: boolean; url?: string }>;
 }

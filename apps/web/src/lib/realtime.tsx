@@ -36,6 +36,7 @@ function invalidate(qc: QueryClient, e: LiveEvent) {
       inv(["item"]);
       break;
     case "project":
+      inv(["sprints"]);
       inv(["projects"]);
       inv(["project"]);
       inv(["tree"]);
@@ -98,10 +99,14 @@ export function RealtimeProvider({ org, children }: { org: string; children: Rea
       if (everConnected) void qc.invalidateQueries();
       everConnected = true;
     });
-    s.on("disconnect", () => setConnected(false));
+    s.on("disconnect", (reason) => {
+      setConnected(false);
+      if (reason === "io server disconnect") window.dispatchEvent(new Event("mixedlane:org-security"));
+    });
     s.on("connect_error", async (err) => {
       // Expired access token: refresh, then socket.io's own retry picks up the new one.
       if (err.message === "unauthorized" && (await refreshSession())) s.connect();
+      if (err.message === "org_two_factor_required") window.dispatchEvent(new Event("mixedlane:org-security"));
     });
     s.on("live", (e: LiveEvent) => {
       invalidate(qc, e);

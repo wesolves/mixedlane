@@ -150,6 +150,7 @@ export class ItemsController {
   @Post()
   async create(@Ctx() ctx: RequestContext, @ZBody(itemCreateSchema) body: ItemCreate) {
     const { project } = await this.access.project(ctx, body.projectId, "item.create");
+    if (body.sprintId) await this.access.project(ctx, project.id, "item.update");
     if (body.parentId) await this.access.item(ctx, body.parentId, "project.read");
     return toItemDto(await this.items.create(ctx.orgId, { ...body, projectId: project.id }, ctx.actor));
   }
@@ -195,6 +196,7 @@ export class ItemsController {
   @Patch(":id/move")
   async move(@Ctx() ctx: RequestContext, @Param("id") id: string, @ZBody(itemMoveSchema) body: ItemMove) {
     await this.access.item(ctx, id, "item.move");
+    if ("placement" in body && "anchorId" in body.placement) await this.access.item(ctx, body.placement.anchorId, "project.read");
     return toItemDto(await this.items.move(ctx.orgId, id, body, ctx.actor));
   }
 

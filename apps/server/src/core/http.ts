@@ -15,6 +15,7 @@ export class AppError extends Error {
   constructor(
     public status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 501 | 502 | 503,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
@@ -55,7 +56,7 @@ export class ErrorFilter implements ExceptionFilter {
           `Bearer realm="mixedlane", resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp", error="invalid_token", error_description="Sign in with OAuth, or send an agent API key: Authorization: Bearer ml_..."`,
         );
       }
-      return res.status(err.status).json({ error: err.message });
+      return res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
     }
     if (err instanceof HttpException) {
       const body = err.getResponse();

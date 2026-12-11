@@ -73,7 +73,7 @@ export class OrgsService {
 
   async listForUser(userId: string): Promise<OrgSummary[]> {
     const rows = await this.db
-      .select({ id: orgs.id, name: orgs.name, slug: orgs.slug, role: orgMembers.role })
+      .select({ id: orgs.id, name: orgs.name, slug: orgs.slug, role: orgMembers.role, requireTwoFactor: orgs.requireTwoFactor })
       .from(orgMembers)
       .innerJoin(orgs, eq(orgs.id, orgMembers.orgId))
       .where(eq(orgMembers.userId, userId))
@@ -85,7 +85,7 @@ export class OrgsService {
   async membership(userId: string, orgRef: string) {
     const isId = /^[0-9a-f-]{36}$/i.test(orgRef);
     const [row] = await this.db
-      .select({ id: orgs.id, name: orgs.name, slug: orgs.slug, role: orgMembers.role })
+      .select({ id: orgs.id, name: orgs.name, slug: orgs.slug, role: orgMembers.role, requireTwoFactor: orgs.requireTwoFactor })
       .from(orgs)
       .innerJoin(orgMembers, and(eq(orgMembers.orgId, orgs.id), eq(orgMembers.userId, userId)))
       .where(isId ? eq(orgs.id, orgRef) : eq(orgs.slug, orgRef.toLowerCase()));

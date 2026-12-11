@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { ProviderModelSelect } from "@/components/ProviderModelSelect";
 import { ProviderFallbackOrder } from "@/components/ProviderFallbackOrder";
 import { MixdiProviderSourceNotice } from "@/components/MixdiProviderSourceNotice";
+import { EvolutionIntegration } from "./EvolutionIntegration";
 
 const names = { ollama: "Ollama Cloud", gemini: "Google Gemini", grok: "Grok · xAI", openai: "OpenAI", anthropic: "Anthropic · Claude", custom: "Custom provider" };
 
@@ -22,8 +23,8 @@ export function WhatsappIntegration() {
   const qc = useQueryClient();
   const key = ["whatsapp", org?.id];
   const settings = useQuery({ queryKey: [...key, "settings"], queryFn: api.whatsapp.settings, enabled: manage });
-  const accounts = useQuery({ queryKey: [...key, "sessions"], queryFn: api.whatsapp.sessions, enabled: manage && !!settings.data?.configured, refetchInterval: 8000 });
-  const available = useQuery({ queryKey: [...key, "available"], queryFn: api.whatsapp.available, enabled: manage && !!settings.data?.configured });
+  const accounts = useQuery({ queryKey: [...key, "sessions"], queryFn: api.whatsapp.sessions, enabled: manage && !!settings.data?.openWaConfigured, refetchInterval: 8000 });
+  const available = useQuery({ queryKey: [...key, "available"], queryFn: api.whatsapp.available, enabled: manage && !!settings.data?.openWaConfigured });
   const contacts = useQuery({ queryKey: [...key, "contacts"], queryFn: api.whatsapp.contacts, enabled: manage });
   const members = useQuery({ queryKey: [...key, "members"], queryFn: api.orgs.members, enabled: manage });
   const drafts = useQuery({ queryKey: [...key, "drafts"], queryFn: api.whatsapp.drafts, refetchInterval: 8000 });
@@ -42,9 +43,10 @@ export function WhatsappIntegration() {
       {manage && settings.isLoading && <p className="text-sm text-muted-foreground">Loading WhatsApp settings…</p>}
       {settings.error && <p role="alert" className="text-sm text-destructive">{settings.error.message}</p>}
       {manage && <MixdiProviderSourceNotice allowSwitch />}
-      {manage && settings.data && <ConnectionForm key={org?.id} info={settings.data} onSave={async (input) => await action.mutateAsync(() => api.whatsapp.save(input)) as WhatsappSettingsInfo} pending={action.isPending} />}
-      {manage && settings.data?.configured && <>
-        <div className="space-y-3 border-t pt-5"><h3 className="text-sm font-semibold">Connected accounts</h3><p className="text-xs text-muted-foreground">Owners and admins scan the QR here. Each connected number receives direct-message reports.</p>
+      {manage && settings.data && <ConnectionForm key={org?.id + String(settings.data.configured)} info={settings.data} onSave={async (input) => await action.mutateAsync(() => api.whatsapp.save(input)) as WhatsappSettingsInfo} pending={action.isPending} />}
+      {manage && <EvolutionIntegration key={org?.id} />}
+      {manage && settings.data?.openWaConfigured &&
+        <div className="space-y-3 border-t pt-5"><h3 className="text-sm font-semibold">OpenWA accounts</h3><p className="text-xs text-muted-foreground">Owners and admins scan the QR here. Each connected number receives direct-message reports.</p>
           {available.data?.map((a) => <div key={a.id} className="flex items-center justify-between rounded-lg bg-muted/40 p-3 text-sm"><span>{a.name} · {a.phone || a.status}</span><Button size="sm" variant="outline" disabled={action.isPending} onClick={() => action.mutate(() => api.whatsapp.linkSession(a.id))}>Link existing account</Button></div>)}
           {accounts.error && <p role="alert" className="text-sm text-destructive">{accounts.error.message}</p>}
           {available.error && <p role="alert" className="text-sm text-destructive">Could not load available OpenWA accounts: {available.error.message}</p>}
@@ -54,13 +56,14 @@ export function WhatsappIntegration() {
             <Button size="icon" variant="ghost" aria-label={`Remove ${a.name}`} onClick={() => setRemoveId(a.id)}><Trash2 className="size-4" /></Button>
           </div>)}
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); action.mutateAsync(() => api.whatsapp.createSession(accountName)).then(() => setAccountName("")).catch(() => {}); }}><Input aria-label="Account name" placeholder="Account name, e.g. team-support" value={accountName} onChange={(e) => setAccountName(e.target.value)} pattern="[a-zA-Z0-9-]{3,25}" required /><Button disabled={action.isPending}><Plus /> Add account</Button></form>
-        </div>
+        </div>}
+      {manage && settings.data?.configured &&
         <div className="space-y-3 border-t pt-5"><h3 className="text-sm font-semibold">Team WhatsApp numbers</h3><p className="text-xs text-muted-foreground">Map each sender’s number, including country code, to their Mixedlane account. Their current project permissions apply. Unlisted numbers and group messages are ignored.</p>
           {contacts.error && <p role="alert" className="text-sm text-destructive">{contacts.error.message}</p>}
           {contacts.data?.map((c) => <div key={c.id} className="flex items-center justify-between text-sm"><span>+{c.phone} · {members.data?.find((m) => m.userId === c.userId)?.name ?? "Member"}</span><Button size="icon" variant="ghost" aria-label={`Remove number ${c.phone}`} disabled={action.isPending} onClick={() => action.mutate(() => api.whatsapp.removeContact(c.id))}><Trash2 className="size-4" /></Button></div>)}
           <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); action.mutateAsync(() => api.whatsapp.contact(phone, userId)).then(() => setPhone("")).catch(() => {}); }}><Input className="min-w-40 flex-1" aria-label="WhatsApp phone number" placeholder="+919876543210" value={phone} onChange={(e) => setPhone(e.target.value)} pattern="\+?[0-9]{6,20}" required /><select className="h-9 min-w-40 rounded-md border bg-background px-3 text-sm" aria-label="Team member" value={userId} onChange={(e) => setUserId(e.target.value)} required><option value="">Choose a member</option>{members.data?.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}</select><Button disabled={action.isPending}>Link number</Button></form>
         </div>
-      </>}
+      }
       <div className="space-y-3 border-t pt-5"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Ticket drafts</h3><Button size="sm" variant="ghost" onClick={() => void drafts.refetch()}><RefreshCw className="size-3.5" /> Refresh</Button></div><p className="text-xs text-muted-foreground">The sender or an admin can approve. AI chooses the ticket type and parent. Send a report directly, or prefix it with a project code, e.g. APP Login fails after reset.</p>
         <p className="text-xs text-muted-foreground">To update an existing ticket directly, send <code>/update APP-123 followed by your request</code>. AI uses the existing ticket text and your request, preserving attached media. You need permission to edit the ticket.</p>
         {drafts.error && <p role="alert" className="text-sm text-destructive">{drafts.error.message}</p>}
@@ -88,7 +91,7 @@ function ConnectionForm({ info, onSave, pending }: { info: WhatsappSettingsInfo;
   const [providers, setProviders] = useState(() => Object.fromEntries(AI_PROVIDERS.map((p) => [p, { model: info.providers[p]?.model ?? "", apiKey: "", removeCredentials: false }])) as Record<typeof AI_PROVIDERS[number], { model: string; apiKey: string; removeCredentials: boolean }>);
   const configured = providerOrder.filter((p) => !providers[p].removeCredentials && !!(providers[p].apiKey || saved.providers[p]?.configured) && !!providers[p].model);
   return <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); const input = { providerOrder, baseUrl, callbackUrl, defaultProjectId: defaultProjectId || null, askProjectEveryTime, ...(apiKey ? { apiKey } : {}), providers: Object.fromEntries(AI_PROVIDERS.map((p) => [p, providers[p].removeCredentials ? { model: "", removeCredentials: true, ...(p === "custom" ? { url: "" } : {}) } : { model: providers[p].model, ...(p === "custom" ? { url: customUrl } : {}), ...(providers[p].apiKey ? { apiKey: providers[p].apiKey } : {}) }])) } as WhatsappSettingsInput; onSave(input).then((updated) => { setSaved(updated); setApiKey(""); setProviderOrder(normalizeProviderOrder(updated.providerOrder)); setCustomUrl(updated.providers.custom.url ?? ""); setProviders(Object.fromEntries(AI_PROVIDERS.map((p) => [p, { model: updated.providers[p]?.model ?? "", apiKey: "", removeCredentials: false }])) as typeof providers); toast.success("WhatsApp settings saved"); }).catch(() => {}); }}>
-    <div className="grid gap-4 md:grid-cols-2"><div className="space-y-1.5"><Label htmlFor="wa-url">OpenWA URL</Label><Input id="wa-url" type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} required /></div><div className="space-y-1.5"><Label htmlFor="wa-key">OpenWA API key</Label><Input id="wa-key" type="password" autoComplete="new-password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={info.hasApiKey ? "Saved — leave blank to keep" : "Enter gateway API key"} required={!info.hasApiKey} /></div></div>
+    <div className="grid gap-4 md:grid-cols-2"><div className="space-y-1.5"><Label htmlFor="wa-url">OpenWA URL</Label><Input id="wa-url" type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></div><div className="space-y-1.5"><Label htmlFor="wa-key">OpenWA API key</Label><Input id="wa-key" type="password" autoComplete="new-password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={saved.hasApiKey ? "Saved — leave blank to keep" : "Enter gateway API key"} required={!!baseUrl && !saved.hasApiKey} /></div></div>
     <div className="space-y-1.5"><Label htmlFor="wa-callback">Mixedlane URL reachable from OpenWA</Label><Input id="wa-callback" type="url" value={callbackUrl} onChange={(e) => setCallbackUrl(e.target.value)} required /><p className="text-xs text-muted-foreground">Use this app’s LAN or public base URL. OpenWA delivers signed message events here.</p></div>
     <div className="space-y-3"><h3 className="text-sm font-semibold">Project selection</h3>
       <Label htmlFor="wa-project">Default project</Label><select id="wa-project" className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={defaultProjectId} onChange={(e) => setDefaultProjectId(e.target.value)}><option value="">No default — choose in WhatsApp</option>{projects.data?.map((p) => <option key={p.id} value={p.id}>{p.key}: {p.name}</option>)}</select>

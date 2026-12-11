@@ -1,9 +1,13 @@
-import { Controller, Get, HttpCode, Param, Patch, Post, Req, Res, UseGuards } from "@nestjs/common";
+import { Controller, Get, Header, HttpCode, Param, Patch, Post, Req, Res, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import {
   changePasswordSchema,
+  factorChallengeSchema,
+  factorProofSchema,
+  type FactorChallenge,
+  type FactorProof,
   forgotPasswordSchema,
   inviteAcceptSchema,
   loginSchema,
@@ -19,6 +23,7 @@ import { ZBody } from "../../core/zod-body";
 import { OrgsService } from "../orgs/orgs.service";
 import { AuthService, type IssuedSession, type SessionMeta } from "./auth.service";
 import { signFileToken } from "./crypto";
+import { TwoFactorService } from "./two-factor.service";
 
 export const REFRESH_COOKIE = "ml_rt";
 export const FILE_COOKIE = "ml_file";
@@ -46,6 +51,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly orgs: OrgsService,
+    private readonly twoFactor: TwoFactorService,
   ) {}
 
   @Public()
@@ -61,11 +67,64 @@ export class AuthController {
   @Public()
   @Throttle(limit())
   @Post("login")
+  @Header("Cache-Control", "no-store")
   @HttpCode(200)
   async login(@ZBody(loginSchema) body: { email: string; password: string }, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const session = await this.auth.login(body, meta(req));
+    if ("challenge" in session) return session;
     await setSessionCookies(res, session);
     return session.response;
+  }
+
+  @Public()
+  @Throttle(limit())
+  @Post("login/verify")
+  @Header("Cache-Control", "no-store")
+  @HttpCode(200)
+  async completeLogin(@ZBody(factorChallengeSchema) body: FactorChallenge, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const session = await this.auth.completeLogin(body, meta(req));
+    await setSessionCookies(res, session);
+    return session.response;
+  }
+
+  @NoOrg()
+  @Throttle(limit())
+  @Post("two-factor/setup")
+  @Header("Cache-Control", "no-store")
+  beginSetup(@Auth() auth: AuthInfo, @ZBody(factorProofSchema) body: FactorProof) {
+    return this.twoFactor.beginSetup(auth, body);
+  }
+
+  @NoOrg()
+  @Throttle(limit())
+  @Post("two-factor/confirm")
+  @Header("Cache-Control", "no-store")
+  confirmSetup(@Auth() auth: AuthInfo, @ZBody(factorChallengeSchema) body: FactorChallenge) {
+    return this.twoFactor.confirmSetup(auth, body);
+  }
+
+  @NoOrg()
+  @Throttle(limit())
+  @Post("two-factor/recovery")
+  @Header("Cache-Control", "no-store")
+  recovery(@Auth() auth: AuthInfo, @ZBody(factorProofSchema) body: FactorProof) {
+    return this.twoFactor.changeRecovery(auth, body, "regenerate");
+  }
+
+  @NoOrg()
+  @Throttle(limit())
+  @Post("two-factor/disable")
+  @HttpCode(204)
+  async disable(@Auth() auth: AuthInfo, @ZBody(factorProofSchema) body: FactorProof) {
+    await this.twoFactor.changeRecovery(auth, body, "disable");
+  }
+
+  @NoOrg()
+  @Throttle(limit())
+  @Post("reauthenticate")
+  @HttpCode(204)
+  reauthenticate(@Auth() auth: AuthInfo, @ZBody(factorProofSchema) body: FactorProof) {
+    return this.twoFactor.reauthenticate(auth, body);
   }
 
   /** Rotates the refresh cookie. Requires X-Requested-With so cross-site forms can't trigger it. */
@@ -111,7 +170,7 @@ export class AuthController {
   @ApiBearerAuth()
   @Get("me")
   me(@Auth() auth: AuthInfo) {
-    return this.auth.me(auth.userId);
+    return this.auth.me(auth.userId, !!auth.mfaVerifiedAt);
   }
 
   @NoOrg()

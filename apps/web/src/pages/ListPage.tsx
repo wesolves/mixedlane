@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { EmptyState, PriorityIcon, ProgressBar, TypeIcon, UserAvatar } from "@/components/common";
 import { StatusPicker } from "@/components/pickers";
 import { DueDate, QuickAdd } from "@/components/item/ItemViews";
-import { useUpdateItem } from "@/hooks/queries";
+import { AgentBadge } from "@/components/item/TicketMetadata";
+import { useSprints, useUpdateItem } from "@/hooks/queries";
 import { useItemSheet } from "@/hooks/ui";
 import { cn } from "@/lib/utils";
 import { useProjectScope } from "@/lib/project";
@@ -16,6 +17,7 @@ import { ProjectTickets } from "@/components/project/ProjectTickets";
 
 export function ListPage() {
   const { project, tree } = useOutletContext<ProjectOutletContext>();
+  const { data: sprints } = useSprints(project.key);
   const [params, setParams] = useSearchParams();
   const flat = params.get("view") === "all";
   return <div className="flex min-h-0 flex-1 flex-col">
@@ -23,7 +25,7 @@ export function ListPage() {
       <Button size="sm" variant={flat ? "secondary" : "ghost"} aria-pressed={flat} onClick={() => setParams({ view: "all" })}>All tickets</Button>
       <Button size="sm" variant={!flat ? "secondary" : "ghost"} aria-pressed={!flat} onClick={() => setParams({})}>Hierarchy</Button>
     </div>
-    {flat ? <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6"><ProjectTickets key={project.id} project={project} items={tree} /></div> : <HierarchyListPage />}
+    {flat ? <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6"><ProjectTickets key={project.id} project={project} items={tree} sprints={sprints} /></div> : <HierarchyListPage />}
   </div>;
 }
 
@@ -153,6 +155,7 @@ function HierarchyListPage() {
                         >
                           {item.title}
                         </button>
+                        <AgentBadge item={item} />
                       </div>
                       <div onClick={(e) => e.stopPropagation()}>
                         <StatusPicker value={item.status} onChange={(status) => update.mutate({ id: item.id, patch: { status } })} />

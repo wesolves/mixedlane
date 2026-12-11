@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useParams } from "react-router-dom";
-import { LayoutGrid, ListTree, Plus, Settings, SquareKanban } from "lucide-react";
+import { CalendarDays, CircleCheck, LayoutGrid, ListTree, Plus, Settings, SquareKanban } from "lucide-react";
 import { PROJECT_ROLE_LABELS, type Project, type WorkItemSummary } from "@mixedlane/shared";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,6 +18,8 @@ const tabs = [
   { to: "", label: "Overview", icon: LayoutGrid, end: true },
   { to: "board", label: "Board", icon: SquareKanban },
   { to: "list", label: "List", icon: ListTree },
+  { to: "sprints", label: "Sprints", icon: CalendarDays },
+  { to: "completed", label: "Completed", icon: CircleCheck },
   { to: "settings", label: "Settings", icon: Settings },
 ];
 

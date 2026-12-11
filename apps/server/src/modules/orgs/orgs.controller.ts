@@ -5,6 +5,7 @@ import {
   memberUpdateSchema,
   orgCreateSchema,
   orgUpdateSchema,
+  requireTwoFactorSchema,
   teamCreateSchema,
   teamMemberSchema,
   teamUpdateSchema,
@@ -15,6 +16,7 @@ import { Auth, Ctx, NoOrg, type AuthInfo, type RequestContext } from "../../core
 import { ZBody } from "../../core/zod-body";
 import { requireOrg } from "../access/access.service";
 import { OrgsService } from "./orgs.service";
+import { TwoFactorService } from "../auth/two-factor.service";
 
 /** Orgs the signed-in user belongs to (not scoped to one org). */
 @ApiTags("Organizations")
@@ -43,19 +45,24 @@ export class OrgsController {
 @ApiHeader({ name: "X-Org", description: "Organization slug or id", required: true })
 @Controller("org")
 export class CurrentOrgController {
-  constructor(private readonly orgs: OrgsService) {}
+  constructor(private readonly orgs: OrgsService, private readonly twoFactor: TwoFactorService) {}
 
   @Get()
   async get(@Ctx() ctx: RequestContext) {
     const org = await this.orgs.get(ctx.orgId);
-    return { id: org.id, name: org.name, slug: org.slug, role: ctx.orgRole, permissions: ctx.orgPermissions };
+    return { id: org.id, name: org.name, slug: org.slug, requireTwoFactor: org.requireTwoFactor, role: ctx.orgRole, permissions: ctx.orgPermissions };
   }
 
   @Patch()
   async update(@Ctx() ctx: RequestContext, @ZBody(orgUpdateSchema) body: { name?: string; slug?: string }) {
     requireOrg(ctx, "org.manage");
     const org = await this.orgs.update(ctx.orgId, body);
-    return { id: org.id, name: org.name, slug: org.slug, role: ctx.orgRole, permissions: ctx.orgPermissions };
+    return { id: org.id, name: org.name, slug: org.slug, requireTwoFactor: org.requireTwoFactor, role: ctx.orgRole, permissions: ctx.orgPermissions };
+  }
+
+  @Patch("security")
+  security(@Ctx() ctx: RequestContext, @ZBody(requireTwoFactorSchema) body: { required: boolean }) {
+    return this.twoFactor.setPolicy(ctx, body.required);
   }
 
   @Delete()

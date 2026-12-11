@@ -6,6 +6,8 @@ import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Ctx, Public, type RequestContext } from "../../core/context";
 import { AppError } from "../../core/http";
 import { FILE_COOKIE } from "../auth/auth.controller";
+import { orgAllowsSession } from "../auth/two-factor.service";
+import { OrgsService } from "../orgs/orgs.service";
 import { verifyFileToken } from "../auth/crypto";
 import { AuthService } from "../auth/auth.service";
 import { AccessService } from "../access/access.service";
@@ -37,6 +39,7 @@ export class UploadsController {
     private readonly access: AccessService,
     private readonly agents: AgentsService,
     private readonly auth: AuthService,
+    private readonly orgs: OrgsService,
   ) {}
 
   @Post()
@@ -67,7 +70,9 @@ export class UploadsController {
     const authorization = req.header("authorization");
     const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : null;
     const fileSession = bearer ? null : await verifyFileToken(req.cookies?.[FILE_COOKIE]);
-    const userId = fileSession && await this.auth.sessionActive(fileSession.sessionId, fileSession.userId) ? fileSession.userId : null;
+    const session = fileSession ? await this.auth.sessionActive(fileSession.sessionId, fileSession.userId) : null;
+    const membership = fileSession && session ? await this.orgs.membership(fileSession.userId, row.orgId) : null;
+    const userId = fileSession && session && membership && orgAllowsSession(membership.requireTwoFactor, session) ? fileSession.userId : null;
     const ctx = bearer ? (isApiKey(bearer) ? await this.agents.authenticate(bearer) : null)
       : userId ? await this.access.contextFor(row.orgId, userId) : null;
     if (!ctx) return res.status(404).json({ error: "Not found" });

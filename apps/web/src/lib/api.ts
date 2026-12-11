@@ -12,6 +12,11 @@ import type {
   Comment,
   DevelopmentInfo,
   DocSearchHit,
+  EvolutionInstance,
+  EvolutionSettingsInfo,
+  EvolutionSettingsInput,
+  FactorProof,
+  LoginResult,
   LinkedPage,
   Notification,
   PageDetail,
@@ -40,17 +45,21 @@ import type {
   ProjectUpdate,
   ProjectWithStats,
   SearchResult,
+  Sprint,
+  SprintInput,
   Team,
   WorkItem,
   WorkItemDetail,
   WorkItemSummary,
 } from "@mixedlane/shared";
 import { getAccessToken, getCurrentOrg, refreshSession } from "./session";
+import { requestVerification } from "./reauthentication";
 
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
@@ -66,7 +75,8 @@ export function authHeaders(): Record<string, string> {
   return h;
 }
 
-async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, retried = false, verified = false): Promise<T> {
+  const org = getCurrentOrg();
   const res = await fetch(`/api${path}`, {
     ...init,
     credentials: "same-origin",
@@ -74,13 +84,17 @@ async function request<T>(path: string, init?: RequestInit, retried = false): Pr
   });
   // Access tokens are short-lived: refresh once and retry transparently.
   if (res.status === 401 && !retried && !path.startsWith("/auth/")) {
-    if (await refreshSession()) return request<T>(path, init, true);
+    if (await refreshSession()) return request<T>(path, init, true, verified);
   }
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
+  if (!res.ok && data?.code === "reauthentication_required" && !verified && await requestVerification() && org === getCurrentOrg()) {
+    return request<T>(path, init, retried, true);
+  }
+  if (!res.ok && data?.code === "org_two_factor_required") window.dispatchEvent(new Event("mixedlane:org-security"));
   if (!res.ok) throw new ApiError(res.status, data?.error ?? ([502, 503, 504].includes(res.status)
     ? `The API or its upstream service is unavailable (${res.status}). Retry shortly; if this continues, check the API and reverse-proxy logs.`
-    : `Request failed (${res.status})`));
+    : `Request failed (${res.status})`), data?.code);
   return data as T;
 }
 
@@ -106,6 +120,18 @@ export const api = {
     create: (id: string) => request<import("@mixedlane/shared").MixdiResult>(`/mixdi/drafts/${id}/create`, json("POST", {})),
   },
   whatsapp: {
+    evolution: {
+      settings: () => request<EvolutionSettingsInfo>("/whatsapp/evolution/settings"),
+      save: (input: EvolutionSettingsInput) => request<EvolutionSettingsInfo>("/whatsapp/evolution/settings", json("PUT", input)),
+      test: (input: EvolutionSettingsInput) => request<{ count: number }>("/whatsapp/evolution/test", json("POST", input)),
+      accounts: () => request<import("@mixedlane/shared").WhatsappSession[]>("/whatsapp/evolution/accounts"),
+      available: () => request<EvolutionInstance[]>("/whatsapp/evolution/available"),
+      create: (name: string) => request<{ id: string }>("/whatsapp/evolution/accounts", json("POST", { name })),
+      link: (name: string) => request<{ id: string }>("/whatsapp/evolution/link", json("POST", { name })),
+      start: (id: string) => request<{ status: string }>(`/whatsapp/evolution/accounts/${id}/start`, json("POST", {})),
+      qr: (id: string) => request<{ qrCode: string; status: string }>(`/whatsapp/evolution/accounts/${id}/qr`),
+      remove: (id: string) => request<{ ok: boolean }>(`/whatsapp/evolution/accounts/${id}`, { method: "DELETE" }),
+    },
     models: (input: import("@mixedlane/shared").AiModelListInput, signal?: AbortSignal) => request<import("@mixedlane/shared").AiModelOption[]>("/whatsapp/settings/models", { ...json("POST", input), signal }),
     settings: () => request<import("@mixedlane/shared").WhatsappSettingsInfo>("/whatsapp/settings"),
     save: (input: import("@mixedlane/shared").WhatsappSettingsInput) => request<import("@mixedlane/shared").WhatsappSettingsInfo>("/whatsapp/settings", json("PUT", input)),
@@ -124,7 +150,13 @@ export const api = {
     review: (id: string, action: "approve" | "cancel" | "retry") => request(`/whatsapp/drafts/${id}/review`, json("POST", { action })),
   },
   auth: {
-    login: (email: string, password: string) => request<AuthResponse>("/auth/login", json("POST", { email, password })),
+    login: (email: string, password: string) => request<LoginResult>("/auth/login", json("POST", { email, password })),
+    verifyLogin: (challenge: string, code: string) => request<AuthResponse>("/auth/login/verify", json("POST", { challenge, code })),
+    setupTwoFactor: (input: FactorProof) => request<{ challenge: string; secret: string }>("/auth/two-factor/setup", json("POST", input)),
+    confirmTwoFactor: (challenge: string, code: string) => request<{ recoveryCodes: string[] }>("/auth/two-factor/confirm", json("POST", { challenge, code })),
+    regenerateRecovery: (input: FactorProof) => request<{ recoveryCodes: string[] }>("/auth/two-factor/recovery", json("POST", input)),
+    disableTwoFactor: (input: FactorProof) => request<void>("/auth/two-factor/disable", json("POST", input)),
+    reauthenticate: (input: FactorProof) => request<void>("/auth/reauthenticate", json("POST", input)),
     register: (input: { name: string; email: string; password: string; orgName: string }) =>
       request<AuthResponse>("/auth/register", json("POST", input)),
     logout: () => request<void>("/auth/logout", { method: "POST" }),
@@ -148,6 +180,7 @@ export const api = {
     create: (name: string, slug?: string) => request<OrgSummary>("/orgs", json("POST", { name, slug })),
     current: () => request<OrgSummary>("/org"),
     update: (patch: { name?: string; slug?: string }) => request<OrgSummary>("/org", json("PATCH", patch)),
+    security: (required: boolean) => request<{ required: boolean }>("/org/security", json("PATCH", { required })),
     remove: () => request<void>("/org", { method: "DELETE" }),
     members: () => request<Member[]>("/org/members"),
     setRole: (userId: string, role: OrgRole) => request<void>(`/org/members/${userId}`, json("PATCH", { role })),
@@ -180,6 +213,13 @@ export const api = {
     update: (id: string, patch: ProjectUpdate) => request<ProjectWithAccess>(`/projects/${id}`, json("PATCH", patch)),
     remove: (id: string) => request<void>(`/projects/${id}`, { method: "DELETE" }),
     tree: (idOrKey: string) => request<WorkItemSummary[]>(`/projects/${idOrKey}/tree`),
+  },
+  sprints: {
+    list: (project: string) => request<Sprint[]>(`/projects/${project}/sprints`),
+    save: (project: string, input: SprintInput, id?: string) => request<Sprint>(`/projects/${project}/sprints${id ? `/${id}` : ""}`, json(id ? "PATCH" : "POST", input)),
+    start: (project: string, id: string) => request<Sprint>(`/projects/${project}/sprints/${id}/start`, json("POST", {})),
+    close: (project: string, id: string, destinationId: string | null) => request<Sprint>(`/projects/${project}/sprints/${id}/close`, json("POST", { destinationId })),
+    assign: (project: string, id: string, sprintId: string | null) => request<{ sprintId: string | null }>(`/projects/${project}/sprints/items/${id}`, json("PATCH", { sprintId })),
   },
   items: {
     transferAccess: () => request<{ allowed: boolean }>("/items/transfer-access"),

@@ -18,6 +18,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   Users,
 } from "lucide-react";
@@ -422,6 +423,7 @@ function OfflineBanner() {
 }
 
 function UserMenu({ collapsed }: { collapsed: boolean }) {
+  const location = useLocation();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [account, setAccount] = useState(false);
@@ -449,6 +451,9 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => setAccount(true)}>
           <UserCog /> Account settings
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => navigate("/account/security", { state: { from: location.pathname + location.search } })}>
+          <ShieldCheck /> Account security
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void signOut(false)}>
           <LogOut /> Sign out

@@ -88,17 +88,29 @@ function useSubmit<T>(fn: () => Promise<T>) {
 /* ---------- Pages ---------- */
 
 export function LoginPage() {
-  const { login, status } = useAuth();
+  const { login, adopt, status } = useAuth();
   const target = usePostAuthTarget();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const submit = useSubmit(() => login(email, password));
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
+  const submit = useSubmit(async () => {
+    if (challenge) {
+      adopt(await api.auth.verifyLogin(challenge, code));
+      return;
+    }
+    const result = await login(email, password);
+    if ("challenge" in result) {
+      setPassword("");
+      setChallenge(result.challenge);
+    }
+  });
   if (status === "authenticated") return <Navigate to={target} replace />;
 
   return (
     <AuthShell
-      title="Welcome back"
-      subtitle="Sign in to your Mixedlane workspace."
+      title={challenge ? "Two-factor authentication" : "Welcome back"}
+      subtitle={challenge ? "Enter an authenticator code or a recovery code." : "Sign in to your Mixedlane workspace."}
       footer={
         <>
           New here?{" "}
@@ -109,6 +121,7 @@ export function LoginPage() {
       }
     >
       <form className="grid gap-4" onSubmit={submit.run}>
+        {challenge ? <Field id="code" label="Security code"><Input id="code" autoComplete="one-time-code" autoFocus required value={code} onChange={(e) => setCode(e.target.value)} /></Field> : <>
         <Field id="email" label="Email">
           <Input id="email" type="email" autoComplete="email" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} />
         </Field>
@@ -123,11 +136,13 @@ export function LoginPage() {
         >
           <Input id="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
+        </>}
         <ErrorNote message={submit.error} />
         <Button type="submit" disabled={submit.pending}>
-          {submit.pending && <Loader2 className="size-4 animate-spin" />} Sign in
+          {submit.pending && <Loader2 className="size-4 animate-spin" />} {challenge ? "Verify and sign in" : "Sign in"}
         </Button>
-        {import.meta.env.DEV && (
+        {challenge && <Button type="button" variant="ghost" onClick={() => { setChallenge(""); setCode(""); }}>Back to password</Button>}
+        {!challenge && import.meta.env.DEV && (
           <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
             Demo: <code>alice@mixedlane.dev</code> / <code>Mixedlane123</code> (also bob, priya, sam, guest)
           </p>

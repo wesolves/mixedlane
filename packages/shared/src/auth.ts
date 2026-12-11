@@ -97,6 +97,13 @@ export const registerSchema = z.object({
   orgName: z.string().trim().min(1, "Organization name is required").max(120),
 });
 export const loginSchema = z.object({ email, password: z.string().min(1, "Password is required").max(200) });
+export const factorCodeSchema = z.string().trim().min(1).max(64);
+export const factorProofSchema = z.object({ password: loginSchema.shape.password, code: factorCodeSchema.optional() });
+export const factorChallengeSchema = z.object({ challenge: z.string().min(30).max(100), code: factorCodeSchema });
+export const requireTwoFactorSchema = z.object({ required: z.boolean() });
+export type FactorProof = z.infer<typeof factorProofSchema>;
+export type FactorChallenge = z.infer<typeof factorChallengeSchema>;
+export type LoginResult = AuthResponse | { challenge: string };
 export const forgotPasswordSchema = z.object({ email });
 export const resetPasswordSchema = z.object({ token: z.string().min(10), password });
 export const verifyEmailSchema = z.object({ token: z.string().min(10) });
@@ -154,6 +161,8 @@ export type InviteCreate = z.input<typeof inviteCreateSchema>;
 /* ================= Response types ================= */
 
 export interface AuthUser {
+  twoFactorEnabled?: boolean;
+  twoFactorVerified?: boolean;
   id: string;
   email: string;
   name: string;
@@ -164,6 +173,7 @@ export interface AuthUser {
 }
 
 export interface OrgSummary {
+  requireTwoFactor?: boolean;
   id: string;
   name: string;
   slug: string;

@@ -23,6 +23,19 @@ export const useProject = (key: string | undefined) =>
 export const useProjectTree = (key: string | undefined) =>
   useQuery({ queryKey: qk.tree(key!), queryFn: () => api.projects.tree(key!), enabled: !!key, refetchInterval: 30_000 });
 
+export const useSprints = (key: string) =>
+  useQuery({ queryKey: ["sprints", key], queryFn: () => api.sprints.list(key), refetchInterval: 30_000 });
+
+export function useSprintAction() {
+  const qc = useQueryClient();
+  const invalidate = useInvalidateWork();
+  return useMutation({
+    mutationFn: (action: () => Promise<unknown>) => action(),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ["sprints"] }), invalidate()]),
+    onError,
+  });
+}
+
 export const useItem = (key: string | undefined) =>
   useQuery({ queryKey: qk.item(key!), queryFn: () => api.items.byKey(key!), enabled: !!key, refetchInterval: 30_000 });
 
@@ -108,24 +121,15 @@ export function useDeleteItem() {
   });
 }
 
-/** Kanban move with optimistic update of the project tree cache. */
+/** The server calculates rank against the complete destination column. */
 export function useMoveItem(projectKey: string) {
   const qc = useQueryClient();
   const invalidate = useInvalidateWork();
   return useMutation({
     mutationFn: ({ id, move }: { id: string; move: ItemMove }) => api.items.move(id, move),
-    onMutate: async ({ id, move }) => {
-      await qc.cancelQueries({ queryKey: qk.tree(projectKey) });
-      const prev = qc.getQueryData<WorkItemSummary[]>(qk.tree(projectKey));
-      qc.setQueryData<WorkItemSummary[]>(qk.tree(projectKey), (old) =>
-        old?.map((it) => (it.id === id ? { ...it, status: move.status, sortOrder: move.sortOrder } : it)),
-      );
-      return { prev };
-    },
-    onError: (err, _vars, ctx) => {
-      if (ctx?.prev) qc.setQueryData(qk.tree(projectKey), ctx.prev);
-      onError(err);
-    },
+    onSuccess: (saved) => qc.setQueryData<WorkItemSummary[]>(qk.tree(projectKey), (items) =>
+      items?.map((item) => item.id === saved.id ? { ...item, ...saved } : item)),
+    onError,
     onSettled: invalidate,
   });
 }
